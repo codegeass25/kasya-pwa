@@ -1,5 +1,5 @@
 // KASYA parser: Tagalog/Bisaya/English money notes
-const WALLETS=['Cash','GCash','BPI','Maya','Bank'];
+const WALLETS=['GCash','Cash','BPI','Maya','Bank'];
 function parseAmount(s){const m=s.replace(/,/g,'').match(/(?:₱|php|p)?\s*(\d+(?:\.\d+)?)\s*(k)?/i);if(!m)return null;let v=parseFloat(m[1]);if(m[2])v*=1000;return v}
 function parseNote(text){
  const parts=text.split(/[,;\n]| at | ug | and /i).map(x=>x.trim()).filter(Boolean);
@@ -15,9 +15,20 @@ function parseNote(text){
   else if(/save|ipon|tigom|goal/.test(low))kind='save';
   else if(/transfer|lipat|send.*gcash|padala/.test(low))kind='transfer';
   const wallet=WALLETS.find(w=>low.includes(w.toLowerCase()))||'Cash';
+  const CATS=[['Food',/lunch|dinner|breakfast|kaon|pagkaon|food|rice|bugas|grocer|palengke|ulam|snack|kape|coffee/],
+   ['Transport',/gas|gasolina|jeep|tricycle|taxi|grab|pamasahe|fare|toll|parking/],
+   ['Bills',/bill|kuryente|electric|tubig|water|internet|wifi|rent|upa|load|subscription/],
+   ['Shopping',/shopee|lazada|cod|order|palit|bili|shopping|damit|sapatos/],
+   ['Health',/tambal|medicine|pharmacy|hospital|doctor|checkup|vitamin/],
+   ['Family',/padala|mama|papa|anak|pamilya|tuition|school|baon/],
+   ['Income',/sweldo|salary|bonus|allowance|kita/],['Debt',/utang|pautang|pahiram|hiram|singil/],
+   ['Savings',/ipon|tigom|save|goal/]];
+  const category=(CATS.find(([,re])=>re.test(low))||['Other'])[0];
+  const direction=['income','borrow','collect'].includes(kind)?'in':'out';
+  const due=(low.match(/due\s*(?:sa\s*)?(\d{1,2})/)||low.match(/(?:ika-?|on\s+the\s+)(\d{1,2})/)||[])[1]||'';
   const person=(p.match(/kang\s+([A-Z][a-z]+)/)||p.match(/kay\s+([A-Z][a-z]+)/)||[])[1]||'';
   const title=p.replace(/(?:₱|php)?\s*\d[\d,]*(?:\.\d+)?k?/i,'').trim()||kind;
-  return {id:Date.now()+Math.random(),title,kind,amount:amt,wallet,person,date:new Date().toISOString().slice(0,10)};
+  return {id:Date.now()+Math.random(),title,kind,category,direction,due,amount:amt,wallet,person,date:new Date().toISOString().slice(0,10)};
  }).filter(Boolean);
 }
 function balances(entries,opening={Cash:0,GCash:0,BPI:0}){
