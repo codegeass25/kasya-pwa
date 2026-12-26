@@ -1,7 +1,21 @@
 const $=id=>document.getElementById(id);
-const dark=matchMedia('(prefers-color-scheme:dark)').matches;
 const reduced=matchMedia('(prefers-reduced-motion:reduce)').matches;
-if(dark){$('welcomeBg').src='assets/night.webp';$('heroImg').src='assets/night.webp'}
+/* Theme: dark is the default; user toggle persists in localStorage. */
+let dark=document.documentElement.dataset.theme!=='light';
+function applyTheme(t){
+ dark=t!=='light';
+ document.documentElement.dataset.theme=dark?'dark':'light';
+ try{localStorage.setItem('kasya-theme',dark?'dark':'light')}catch(e){}
+ const img=dark?'assets/night.webp':'assets/sunrise.webp';
+ $('welcomeBg').src=img;$('heroImg').src=img;$('trialBg').src=img;
+ $('themeColor').content=dark?'#041c1a':'#fffbf2';
+ $('themeBtn').textContent=dark?'☀️':'🌙';
+ $('themeBtn').setAttribute('aria-label',dark?'Switch to light mode':'Switch to dark mode');
+ $('themeDark').classList.toggle('on',dark);$('themeLight').classList.toggle('on',!dark);
+}
+$('themeBtn').onclick=()=>{buzz();applyTheme(dark?'light':'dark')};
+$('themeDark').onclick=()=>{buzz();applyTheme('dark')};
+$('themeLight').onclick=()=>{buzz();applyTheme('light')};
 let db;const idb={open:()=>new Promise(r=>{const q=indexedDB.open('kasya',1);q.onupgradeneeded=()=>q.result.createObjectStore('kv');q.onsuccess=()=>{db=q.result;r()};q.onerror=()=>r()}),
 get:k=>new Promise(r=>{if(!db)return r(localStorage.getItem(k));const q=db.transaction('kv').objectStore('kv').get(k);q.onsuccess=()=>r(q.result);q.onerror=()=>r(null)}),
 set:(k,v)=>{localStorage.setItem(k,v);if(db)db.transaction('kv','readwrite').objectStore('kv').put(v,k)}};
@@ -17,6 +31,8 @@ function render(){
  const a=availableToday(S.entries,S.opening,S.bills,S.payday);
  $('avail').textContent=peso(a.perDay);
  $('availInfo').textContent=`${a.days} days to payday`;
+ const ts=trialStatus(trialState);
+ $('trialStatus').textContent=ts.active?(((trialState&&trialState.plan==='pro')?'Pro active ⭐ ':'Trial active 🌿 ')+ts.daysLeft+' ka adlaw pa (hangtod '+new Date(ts.expiresAt).toLocaleDateString('en-PH',{month:'short',day:'numeric',year:'numeric'})+').'):'Walay active trial/Pro.';
  $('greet').textContent=S.name?('Kumusta, '+S.name+'!'):'Kumusta, Pare!';
  const b=balances(S.entries,S.opening);
  const dots={Cash:'#0a7a3e',GCash:'#1b7fd4',BPI:'#c0272d',Maya:'#6c3fd4',Bank:'#f5a623'};
@@ -72,11 +88,14 @@ $('saveSetup').onclick=()=>{S.name=$('name').value;S.payday=+$('payday').value||
 function demo(){S={entries:[{id:1,title:'Lunch',kind:'expense',category:'Food',direction:'out',due:'',amount:150,wallet:'Cash',person:'',date:new Date().toISOString().slice(0,10)}],bills:[{name:'Internet',amount:1699,paid:false}],goals:[{name:'Emergency fund',amount:10000}],opening:{Cash:4549,GCash:1250,BPI:8000},payday:15,name:'Angel',onboarded:true};enterApp();save();toast('Demo mode: Angel')}
 $('demoBtn').onclick=demo;$('setupDemo').onclick=demo;
 $('replayBtn').onclick=()=>{showWelcome()};
-$('proBtn').onclick=()=>$('proMsg').textContent='Salamat! Mag-message sa What If Pinoy Stories Page: “KASYA Pro” para sa GCash instructions.';
+$('proBtn').onclick=()=>$('proMsg').textContent='Scan ang GCash QR, bayad ₱49, message sa Page “KASYA PRO” + resibo — makadawat ka og Pro code.';
 $('exportBtn').onclick=()=>{const csv='date,title,kind,amount,wallet\n'+S.entries.map(e=>[e.date,'"'+String(e.title).replace(/"/g,'""')+'"',e.kind,e.amount,e.wallet].join(',')).join('\n');const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));a.download='kasya.csv';a.click()};
 $('clearBtn').onclick=()=>{if(confirm('Burahin tanan data?')){S={entries:[],bills:[],goals:[],opening:{Cash:0,GCash:0,BPI:0},payday:15,name:'',onboarded:false};save();showWelcome()}};
-let deferred;addEventListener('beforeinstallprompt',e=>{e.preventDefault();deferred=e});
-$('installBtn').onclick=()=>deferred?deferred.prompt():toast('Browser menu → Add to Home Screen');
+let deferred;addEventListener('beforeinstallprompt',e=>{e.preventDefault();
+ if(trialStatus(trialState).active)deferred=e;}); // no install prompt while locked/expired
+$('installBtn').onclick=()=>{
+ if(!trialStatus(trialState).active){showTrialGate(true);toast('Mag-Pro una para ma-install');return}
+ deferred?deferred.prompt():toast('Browser menu → Add to Home Screen')};
 
 /* ===== Breeze: drifting leaves, coin glows, fireflies (port of iOS Breeze) ===== */
 let breezeRAF;
@@ -230,6 +249,73 @@ function enterApp(){
  $('openCash').value=S.opening.Cash||0;$('openGCash').value=S.opening.GCash||0;$('openBPI').value=S.opening.BPI||0;
  render();
 }
-(async()=>{await idb.open();const raw=await idb.get('state');if(raw)try{S={...S,...JSON.parse(raw)}}catch(e){}
+
+/* ===== Trial gate: 7 days, code from the Page bot =====
+   Validation order: Worker /api/trial/validate (KV revocation/expiry or
+   HMAC-signed code) is authoritative when it answers ok/revoked/expired;
+   unknown/unreachable/not-configured falls back to the bootstrap hash
+   list in logic.js so the bot code also works offline. */
+let trialState=null;
+try{trialState=JSON.parse(localStorage.getItem('kasya-trial')||'null')}catch(e){}
+function saveTrial(){try{localStorage.setItem('kasya-trial',JSON.stringify(trialState))}catch(e){}}
+async function redeemTrial(rawCode){
+ const code=normalizeTrialCode(rawCode);
+ if(!code)return{ok:false,msg:'Ibutang una ang code, Pare.'};
+ const prev=trialState;
+ if(prev&&trialStatus(prev).expired&&prev.codeHash===trialCodeHash(code))
+  return{ok:false,msg:'Expired na kana nga trial code. Mag-Pro na lang, Pare — scan ang QR sa ubos.'};
+ if(navigator.onLine){
+  try{
+   const ctl=new AbortController();const t=setTimeout(()=>ctl.abort(),6000);
+   const r=await fetch(AI_ENDPOINT.replace(/\/$/,'')+'/api/trial/validate',
+    {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code}),signal:ctl.signal});
+   clearTimeout(t);
+   if(r.ok){const d=await r.json();
+    if(d.ok){trialState=activateTrial(code,Date.now(),d.days||(d.plan==='pro'?PRO_DAYS:TRIAL_DAYS),'worker',d.expiresAt,d.plan==='pro'?'pro':'trial');saveTrial();return{ok:true,plan:trialState.plan}}
+    if(d.reason==='revoked')return{ok:false,msg:'Dili na valid kana nga code. Message sa Page para sa bag-o.'};
+    if(d.reason==='expired')return{ok:false,msg:'Expired na kana nga code. Message sa Page para sa bag-ong code.'};
+    /* reason unknown: fall through to bootstrap list */
+   }
+  }catch(e){/* offline/unreachable: bootstrap list below */}
+ }
+ if(isBootstrapProCode(code)){
+  trialState=activateTrial(code,Date.now(),PRO_DAYS,'local',0,'pro');saveTrial();return{ok:true,plan:'pro'};
+ }
+ if(isBootstrapTrialCode(code)){
+  trialState=activateTrial(code,Date.now(),TRIAL_DAYS,'local');saveTrial();return{ok:true,plan:'trial'};
+ }
+ return{ok:false,msg:'Sayop ang code. I-check ang spelling, o message sa Page: “KASYA TRIAL” / “KASYA PRO”.'};
+}
+function showTrialGate(expired){
+ $('app').classList.add('hidden');$('tabbar').classList.add('hidden');
+ $('welcome').classList.add('hidden');$('setup').classList.add('hidden');
+ $('gatePro').classList.toggle('hidden',!expired);
+ if(expired){$('trialTitle').textContent='Human na ang trial 🌿';
+  $('trialMsg').textContent='Dili na ma-open ang KASYA hangtod mag-Pro ka. Ibutang ang imong Pro code, o bayad ₱49 via GCash QR sa ubos.';}
+ $('trialGate').classList.remove('hidden');
+ setTimeout(()=>$('trialCode').focus({preventScroll:true}),350);
+}
+async function unlockWithCode(inputEl,errEl,btn){
+ btn.disabled=true;const old=btn.textContent;btn.textContent='Nag-check…';
+ const res=await redeemTrial(inputEl.value);
+ btn.disabled=false;btn.textContent=old;
+ if(!res.ok){if(errEl)errEl.textContent=res.msg;else toast(res.msg);buzz();return false}
+ if(errEl)errEl.textContent='';
+ $('trialGate').classList.add('hidden');
+ toast(trialState&&trialState.plan==='pro'?'Pro unlocked! 30 ka adlaw ⭐':'Trial unlocked! 7 ka adlaw 🌿');
  if(S.onboarded)enterApp();else showWelcome();
+ return true;
+}
+$('trialBtn').onclick=()=>unlockWithCode($('trialCode'),$('trialErr'),$('trialBtn'));
+$('trialCode').addEventListener('keydown',e=>{if(e.key==='Enter')$('trialBtn').click()});
+$('trialBtn2').onclick=()=>unlockWithCode($('trialCode2'),null,$('trialBtn2'));
+function startApp(){
+ if(!trialStatus(trialState).active){showTrialGate(!!(trialState&&trialStatus(trialState).expired));return}
+ if(S.onboarded)enterApp();else showWelcome();
+}
+(async()=>{applyTheme(dark?'dark':'light');await idb.open();const raw=await idb.get('state');if(raw)try{S={...S,...JSON.parse(raw)}}catch(e){}
+ const urlCode=new URLSearchParams(location.search).get('code');
+ if(urlCode){history.replaceState(null,'',location.pathname);
+  if(!trialStatus(trialState).active)await redeemTrial(urlCode);}
+ startApp();
  if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js')})();

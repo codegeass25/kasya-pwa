@@ -11,3 +11,7 @@ binding = "AI"
 # binding = "KASYA_KV"
 # id = "PASTE_KV_ID"
 # Secret: wrangler secret put OWNER_API_KEY
+# Trial codes: wrangler secret put TRIAL_SECRET   (any long random string;
+#   enables signed 7-day codes via POST /api/trial/generate, owner key)
+# Optional KV (same binding) also stores/revokes the bot campaign code:
+#   wrangler kv key put --binding KASYA_KV "trial:KAHOY7-XXXXXX" '{"days":7}' 

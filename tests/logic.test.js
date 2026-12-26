@@ -27,3 +27,33 @@ assert.strictEqual(parseNote('Lunch 1,000 gasolina 500 Lottery Ticket Win 10000'
 assert.strictEqual(parseNote('nipalit kog 2 ka bugas 500 ug load 50')[0].amount,500);
 assert.strictEqual(parseNote('nagpautang 1000 kang Pare nipalit kog bugas 500')[0].amount,1000);
 console.log('no-comma flowing note pass');
+
+// Trial gate: 7 days from activation, expiry, code normalization
+const {normalizeTrialCode,trialCodeHash,isBootstrapTrialCode,trialStatus,activateTrial,TRIAL_DAYS}=require('../docs/logic.js');
+assert.strictEqual(TRIAL_DAYS,7);
+assert.strictEqual(normalizeTrialCode(' kahoy7-37qj74 '),'KAHOY7-37QJ74');
+assert.ok(isBootstrapTrialCode('KAHOY7-37QJ74'));
+assert.ok(isBootstrapTrialCode('kahoy7-37qj74'));
+assert.ok(!isBootstrapTrialCode('KAHOY7-WRONG1'));
+assert.notStrictEqual(trialCodeHash('KAHOY7-37QJ74'),trialCodeHash('KAHOY7-37QJ75'));
+const t0=Date.UTC(2026,11,26);
+let st=activateTrial('KAHOY7-37QJ74',t0);
+assert.strictEqual(trialStatus(st,t0).active,true);
+assert.strictEqual(trialStatus(st,t0).daysLeft,7);
+assert.strictEqual(trialStatus(st,t0+6*864e5).daysLeft,1);
+assert.strictEqual(trialStatus(st,t0+7*864e5).active,false);
+assert.strictEqual(trialStatus(st,t0+8*864e5).expired,true);
+assert.strictEqual(trialStatus(null,t0).active,false);
+console.log('trial gate pass');
+
+// Pro code: 30 days, plan stored
+const {isBootstrapProCode,PRO_DAYS}=require('../docs/logic.js');
+assert.strictEqual(PRO_DAYS,30);
+assert.ok(isBootstrapProCode('KASYAPRO-GXWGR6'));
+assert.ok(!isBootstrapProCode('KAHOY7-37QJ74'));
+let pro=activateTrial('KASYAPRO-GXWGR6',t0,PRO_DAYS,'local',0,'pro');
+assert.strictEqual(pro.plan,'pro');
+assert.strictEqual(trialStatus(pro,t0).daysLeft,30);
+assert.strictEqual(trialStatus(pro,t0+29*864e5).active,true);
+assert.strictEqual(trialStatus(pro,t0+30*864e5).active,false);
+console.log('pro code pass');

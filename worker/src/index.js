@@ -94,10 +94,62 @@ async function organize(note,env){
  return null;
 }
 
+
+/* ===== Trial codes (7-day access gate) =====
+   Two validation paths, either works:
+   1) KV: key `trial:<CODE>` -> {"expiresAt":ms,"days":7} or {"revoked":true}
+      (seed/revoke the bot's shared campaign code here; needs KASYA_KV binding)
+   2) Signed codes: K7.<expiryBase36>.<nonce>.<hmac16> minted by
+      POST /api/trial/generate (OWNER_API_KEY + TRIAL_SECRET secrets).
+      Stateless — no KV needed. The bot instant-reply can carry one
+      signed code and it self-expires on its expiry date; rotate weekly.
+   Unknown codes return {ok:false,reason:'unknown'} so the app can fall
+   back to its bootstrap hash list (offline / pre-deploy). */
+async function hmacHex(secret,msg){
+ const key=await crypto.subtle.importKey('raw',new TextEncoder().encode(secret),{name:'HMAC',hash:'SHA-256'},false,['sign']);
+ const sig=await crypto.subtle.sign('HMAC',key,new TextEncoder().encode(msg));
+ return [...new Uint8Array(sig)].map(x=>x.toString(16).padStart(2,'0')).join('');
+}
+async function signTrialCode(secret,days=7,now=Date.now(),plan='trial'){
+ // All-uppercase code: safe under the app's code normalization.
+ // Prefix K7 = trial, KP = Pro (30 days). Plan is inside the HMAC body.
+ const exp=now+days*864e5,alpha='ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+ const nonce=[...crypto.getRandomValues(new Uint8Array(6))].map(b=>alpha[b%alpha.length]).join('');
+ const body=(plan==='pro'?'KP':'K7')+'.'+exp.toString(36).toUpperCase()+'.'+nonce;
+ return{code:body+'.'+(await hmacHex(secret,body)).slice(0,16).toUpperCase(),expiresAt:exp,days,plan};
+}
+async function verifySignedTrialCode(secret,code,now=Date.now()){
+ const m=String(code||'').trim().toUpperCase().match(/^(K7|KP)\.([0-9A-Z]+)\.([A-Z2-9]+)\.([0-9A-F]{16})$/);
+ if(!m||!secret)return null;
+ const body=m[1]+'.'+m[2]+'.'+m[3],plan=m[1]==='KP'?'pro':'trial';
+ if((await hmacHex(secret,body)).slice(0,16).toUpperCase()!==m[4])return null;
+ const exp=parseInt(m[2],36);
+ return exp>now?{ok:true,plan,expiresAt:exp,days:Math.ceil((exp-now)/864e5),source:'signed'}
+               :{ok:false,reason:'expired',plan,expiresAt:exp};
+}
+async function validateTrial(code,env,now=Date.now()){
+ code=String(code||'').trim().toUpperCase().replace(/\s+/g,'');
+ if(!code)return{ok:false,reason:'unknown'};
+ if(env.KASYA_KV){
+  for(const plan of ['pro','trial']){
+   try{const raw=await env.KASYA_KV.get(plan+':'+code);
+    if(raw){const rec=JSON.parse(raw);
+     if(rec.revoked)return{ok:false,reason:'revoked',plan};
+     const exp=rec.expiresAt||(now+(rec.days||(plan==='pro'?30:7))*864e5);
+     return exp>now?{ok:true,plan,expiresAt:exp,days:Math.ceil((exp-now)/864e5),source:'kv'}
+                   :{ok:false,reason:'expired',plan,expiresAt:exp};}}
+   catch(e){/* fall through to signed */}
+  }
+ }
+ const signed=await verifySignedTrialCode(env.TRIAL_SECRET,code,now);
+ if(signed)return signed;
+ return{ok:false,reason:'unknown'};
+}
+
 export default{async fetch(req,env){
  const c=cors(req),url=new URL(req.url);
  if(req.method==='OPTIONS')return new Response(null,{headers:c});
- if(url.pathname==='/health')return Response.json({ok:true,service:'kasya',ai:!!env.AI,model:env.AI_MODEL||DEFAULT_MODEL},{headers:c});
+ if(url.pathname==='/health')return Response.json({ok:true,service:'kasya',ai:!!env.AI,model:env.AI_MODEL||DEFAULT_MODEL,trial:!!(env.TRIAL_SECRET||env.KASYA_KV)},{headers:c});
  if(url.pathname==='/api/organize'&&req.method==='POST'){
   let body;try{body=await req.json()}catch(e){return Response.json({error:'bad json'},{status:400,headers:c})}
   const note=String(body.note||'').slice(0,500);
@@ -106,6 +158,29 @@ export default{async fetch(req,env){
    if(entries)return Response.json({source:'kasya-ai',entries},{headers:c});
   }catch(e){/* client retries, then emergency offline parser */}
   return Response.json({source:'fallback',entries:null},{headers:c});
+ }
+
+ if(url.pathname==='/api/trial/validate'&&req.method==='POST'){
+  let body;try{body=await req.json()}catch(e){return Response.json({error:'bad json'},{status:400,headers:c})}
+  return Response.json(await validateTrial(body.code,env),{headers:c});
+ }
+ if((url.pathname==='/api/trial/generate'||url.pathname==='/api/trial/revoke')&&req.method==='POST'){
+  if(!env.OWNER_API_KEY||req.headers.get('Authorization')!=='Bearer '+env.OWNER_API_KEY)
+   return Response.json({error:'unauthorized'},{status:401,headers:c});
+  let body={};try{body=await req.json()}catch(e){}
+  if(url.pathname==='/api/trial/generate'){
+   if(!env.TRIAL_SECRET)return Response.json({error:'TRIAL_SECRET not set'},{status:501,headers:c});
+   const plan=body.plan==='pro'?'pro':'trial';
+   const out=await signTrialCode(env.TRIAL_SECRET,Math.min(90,Math.max(1,+body.days||(plan==='pro'?30:7))),Date.now(),plan);
+   if(env.KASYA_KV&&body.store)await env.KASYA_KV.put(plan+':'+out.code,JSON.stringify({expiresAt:out.expiresAt}));
+   return Response.json(out,{headers:c});
+  }
+  if(!env.KASYA_KV)return Response.json({error:'KASYA_KV not configured'},{status:501,headers:c});
+  const code=String(body.code||'').trim().toUpperCase();
+  if(!code)return Response.json({error:'code required'},{status:400,headers:c});
+  await env.KASYA_KV.put('trial:'+code,JSON.stringify({revoked:true}));
+  await env.KASYA_KV.put('pro:'+code,JSON.stringify({revoked:true}));
+  return Response.json({ok:true,revoked:code},{headers:c});
  }
  // Optional Pro sync (owner key)
  if(!env.OWNER_API_KEY||req.headers.get('Authorization')!=='Bearer '+env.OWNER_API_KEY)
@@ -116,4 +191,4 @@ export default{async fetch(req,env){
  if(req.method==='PUT'){await env.KASYA_KV.put(key,await req.text());return Response.json({ok:true},{headers:c})}
  return Response.json({error:'not found'},{status:404,headers:c});
 }}
-export{sanitize,extractText,organize};
+export{sanitize,extractText,organize,signTrialCode,verifySignedTrialCode,validateTrial};

@@ -28,3 +28,38 @@ const res=await worker.fetch(req,{AI:{run:async()=>({response:'[{"title":"Daog",
 const d=await res.json();
 assert.strictEqual(d.source,'kasya-ai');assert.strictEqual(d.entries[0].direction,'in');
 console.log('worker AI tests pass');
+
+// Trial codes: signed generate/validate, tamper, expiry, KV revoke/seed
+import {signTrialCode,verifySignedTrialCode,validateTrial} from '../worker/src/index.js';
+const secret='test-secret-not-real';
+const now=Date.UTC(2026,11,26);
+const gen=await signTrialCode(secret,7,now);
+assert.ok(gen.code.startsWith('K7.'));
+let v=await validateTrial(gen.code,{TRIAL_SECRET:secret},now+864e5);
+assert.strictEqual(v.ok,true);assert.strictEqual(v.days,6);
+v=await validateTrial(gen.code,{TRIAL_SECRET:secret},now+8*864e5);
+assert.deepStrictEqual([v.ok,v.reason],[false,'expired']);
+assert.strictEqual(await verifySignedTrialCode(secret,gen.code.replace(/.$/,'0'),now),null);
+assert.strictEqual((await validateTrial('KAHOY7-37QJ74',{},now)).reason,'unknown');
+const kv={get:async k=>({'trial:KAHOY7-37QJ74':JSON.stringify({days:7}),
+ 'trial:OLD-CODE':JSON.stringify({revoked:true})}[k]||null)};
+assert.strictEqual((await validateTrial('kahoy7-37qj74',{KASYA_KV:kv},now)).ok,true);
+assert.strictEqual((await validateTrial('OLD-CODE',{KASYA_KV:kv},now)).reason,'revoked');
+// fetch route: validate + generate auth
+let r=await worker.fetch(new Request('https://x/api/trial/validate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code:gen.code})}),{TRIAL_SECRET:secret});
+assert.strictEqual((await r.json()).ok,true);
+r=await worker.fetch(new Request('https://x/api/trial/generate',{method:'POST',body:'{}'}),{TRIAL_SECRET:secret,OWNER_API_KEY:'owner'});
+assert.strictEqual(r.status,401);
+r=await worker.fetch(new Request('https://x/api/trial/generate',{method:'POST',headers:{Authorization:'Bearer owner'},body:JSON.stringify({days:7})}),{TRIAL_SECRET:secret,OWNER_API_KEY:'owner'});
+assert.ok((await r.json()).code.startsWith('K7.'));
+console.log('worker trial tests pass');
+
+// Pro signed codes: KP prefix, plan in validation, KV pro seed
+const proGen=await signTrialCode(secret,30,now,'pro');
+assert.ok(proGen.code.startsWith('KP.'));
+v=await validateTrial(proGen.code,{TRIAL_SECRET:secret},now+864e5);
+assert.deepStrictEqual([v.ok,v.plan,v.days],[true,'pro',29]);
+const kvPro={get:async k=>k==='pro:KASYAPRO-GXWGR6'?JSON.stringify({days:30}):null};
+v=await validateTrial('KASYAPRO-GXWGR6',{KASYA_KV:kvPro},now);
+assert.deepStrictEqual([v.ok,v.plan],[true,'pro']);
+console.log('worker pro tests pass');

@@ -104,4 +104,45 @@ function availableToday(entries,opening,bills=[],paydayDay=15,now=new Date()){
  const days=Math.max(1,Math.ceil((next-now)/864e5));
  return {total,reserved,days,perDay:Math.max(0,Math.floor((total-reserved)/days))};
 }
-if(typeof module!=='undefined')module.exports={parseNote,splitNote,balances,availableToday,parseAmount};
+
+/* ===== Trial access (7 days) =====
+   Soft marketing gate, not security: the authoritative check is the
+   Cloudflare Worker (/api/trial/validate — KV lookup or HMAC-signed
+   code). The hash list below is only a bootstrap so the bot's shared
+   campaign code works before/without the Worker, and offline.
+   Codes themselves are never stored in the app — only hashes.
+   Rotate: issue a new code (Worker /api/trial/generate or
+   tools/generate-trial-codes.mjs), update the bot reply + this list,
+   or revoke the old code in Worker KV (trial:<CODE> {"revoked":true}). */
+const TRIAL_DAYS=7;
+const TRIAL_CODE_HASHES=['0cdc8efe8de52730367b8e04ccec06e3','ad929558ac5efb138d48983c1e480c37'];
+const PRO_DAYS=30;
+const PRO_CODE_HASHES=['bb399b5eacef38d76e1fa0f2b2d72bd6'];
+function normalizeTrialCode(c){return String(c||'').trim().toUpperCase().replace(/\s+/g,'')}
+// cyrb53 (public domain) double-seeded — obfuscation for the bootstrap list
+function trialCodeHash(code){
+ const s=normalizeTrialCode(code);let out='';
+ for(const seed of [7,131]){
+  let h1=0xdeadbeef^seed,h2=0x41c6ce57^seed;
+  for(let i=0;i<s.length;i++){const ch=s.charCodeAt(i);
+   h1=Math.imul(h1^ch,2654435761);h2=Math.imul(h2^ch,1597334677);}
+  h1=Math.imul(h1^(h1>>>16),2246822507)^Math.imul(h2^(h2>>>13),3266489909);
+  h2=Math.imul(h2^(h2>>>16),2246822507)^Math.imul(h1^(h1>>>13),3266489909);
+  out+=(h2>>>0).toString(16).padStart(8,'0')+(h1>>>0).toString(16).padStart(8,'0');
+ }
+ return out;
+}
+function isBootstrapTrialCode(code){return TRIAL_CODE_HASHES.includes(trialCodeHash(code))}
+function isBootstrapProCode(code){return PRO_CODE_HASHES.includes(trialCodeHash(code))}
+// state: {codeHash,activatedAt,expiresAt,source} | null
+function trialStatus(state,now=Date.now()){
+ if(!state||!state.expiresAt)return{active:false,expired:false,daysLeft:0,expiresAt:0};
+ const ms=state.expiresAt-now;
+ return{active:ms>0,expired:ms<=0,daysLeft:Math.max(0,Math.ceil(ms/864e5)),expiresAt:state.expiresAt};
+}
+function activateTrial(code,now=Date.now(),days=TRIAL_DAYS,source='local',expiresAt,plan='trial'){
+ return{codeHash:trialCodeHash(code),plan,activatedAt:now,
+  expiresAt:expiresAt&&expiresAt>now?expiresAt:now+days*864e5,source};
+}
+
+if(typeof module!=='undefined')module.exports={parseNote,splitNote,balances,availableToday,parseAmount,TRIAL_DAYS,PRO_DAYS,normalizeTrialCode,trialCodeHash,isBootstrapTrialCode,isBootstrapProCode,trialStatus,activateTrial};
