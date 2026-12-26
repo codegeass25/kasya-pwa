@@ -349,7 +349,7 @@ async function redeemTrial(rawCode){
     if(d.ok){trialState=activateTrial(code,Date.now(),d.days||(d.plan==='pro'?PRO_DAYS:TRIAL_DAYS),'worker',d.expiresAt,d.plan==='pro'?'pro':'trial');saveTrial();return{ok:true,plan:trialState.plan}}
     if(d.reason==='revoked')return{ok:false,msg:'Dili na valid kana nga code. Message sa Page para sa bag-o.'};
     if(d.reason==='expired')return{ok:false,msg:'Expired na kana nga code. Message sa Page para sa bag-ong code.'};
-    if(d.reason==='bound')return{ok:false,msg:'Nagamit na kana nga code sa laing device, Pare. Usa ra ka device kada code — message sa Page para sa imoha.'};
+    if(d.reason==='bound')return{ok:false,msg:'Nagamit na kana nga code sa laing device/browser, Pare (anti-share). Ablihi ang link sa samang browser diin nimo unang gi-click, o message sa Page “KASYA TRIAL” para sa bag-ong code.'};
     if(d.reason==='kv-not-configured'||d.reason==='unknown'){
      /* Migration: shared bootstrap codes are REVOKED once the Worker
         reports uniqueCodes (KV bound). Before that, bootstrap keeps
@@ -397,8 +397,18 @@ function startApp(){
  if(S.onboarded)enterApp();else showWelcome();
 }
 (async()=>{applyTheme(dark?'dark':'light');await idb.open();const raw=await idb.get('state');if(raw)try{S={...S,...JSON.parse(raw)}}catch(e){}
- const urlCode=new URLSearchParams(location.search).get('code');
- if(urlCode){history.replaceState(null,'',location.pathname);
-  if(!trialStatus(trialState).active)await redeemTrial(urlCode);}
- startApp();
+ const urlCode=normalizeTrialCode(new URLSearchParams(location.search).get('code'));
+ if(urlCode&&!trialStatus(trialState).active){
+  /* Deep link (?code=): auto-fill + auto-redeem on THIS device/browser.
+     Keep the code visible in the field and show the exact error if it
+     fails (bound to another device, expired, offline) so the user is
+     never stuck at a blank gate; strip the URL only after success. */
+  showTrialGate(!!(trialState&&trialStatus(trialState).expired));
+  $('trialCode').value=urlCode;
+  const ok=await unlockWithCode($('trialCode'),$('trialErr'),$('trialBtn'));
+  if(ok)history.replaceState(null,'',location.pathname);
+ }else{
+  if(urlCode)history.replaceState(null,'',location.pathname);
+  startApp();
+ }
  if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js')})();

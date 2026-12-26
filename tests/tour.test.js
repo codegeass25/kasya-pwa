@@ -15,5 +15,5 @@ assert.ok(app.includes('kasya-tour-done'),'shown-once persistence');
 assert.ok(app.includes('if(!tourDone())setTimeout(startTour'),'auto-start after onboarding');
 assert.ok(app.includes("$('tourBtn').onclick"),'replay wired');
 assert.ok(app.includes('tourSampleReview'),'sample review step');
-assert.ok(fs.readFileSync(__dirname+'/../docs/sw.js','utf8').includes('kasya-v10'),'SW bumped');
+assert.ok(fs.readFileSync(__dirname+'/../docs/sw.js','utf8').includes('kasya-v11'),'SW bumped');
 console.log('guided tour pass (6 steps)');
