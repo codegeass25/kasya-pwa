@@ -141,9 +141,23 @@ function trialStatus(state,now=Date.now()){
  return{active:ms>0,expired:ms<=0,daysLeft:Math.max(0,Math.ceil(ms/864e5)),expiresAt:state.expiresAt};
 }
 function activateTrial(code,now=Date.now(),days=TRIAL_DAYS,source='local',expiresAt,plan='trial'){
- return{codeHash:trialCodeHash(code),plan,activatedAt:now,
+ // Raw code is kept locally (this device only) so the app can call the
+ // Worker rewards endpoints; the code is device-bound server-side.
+ return{code:normalizeTrialCode(code),codeHash:trialCodeHash(code),plan,activatedAt:now,
   expiresAt:expiresAt&&expiresAt>now?expiresAt:now+days*864e5,source};
 }
+
+/* ===== Plano A rewards (referral + suki) helpers ===== */
+function normalizeReferralCode(c){
+ const s=String(c||'').trim().toUpperCase().replace(/\s+/g,'');
+ return /^KREF-[A-Z2-9]{8}$/.test(s)?s:'';
+}
+function referralLink(ref){const r=normalizeReferralCode(ref);
+ return r?'https://kasya.mdmsportal.uk/?ref='+r:''}
+function referralShareText(ref){const r=normalizeReferralCode(ref);
+ return 'Pare, sulayi ang KASYA — isulat lang nimo imong kita ug gasto, si KASYA AI na mo-sort. '
+  +'7-day free trial dinhi: '+referralLink(r)
+  +' (referral code '+r+'). Kung mag-Pro ka una nga higayon, +7 days ka.'}
 
 /* ===== Guided tour (Bisaya, note-only) =====
    Coach-mark steps shown after onboarding. The user only writes a note;
@@ -163,4 +177,4 @@ const TOUR_STEPS=[
   body:'7 ka adlaw libre ang trial. Human ana, KASYA Pro ₱49/month ra via GCash QR dinhi sa Settings — message lang sa Page para sa imong code. Human na, Pare! Isulat na ang una mong note. 🌿'}
 ];
 
-if(typeof module!=='undefined')module.exports={parseNote,splitNote,balances,availableToday,parseAmount,TRIAL_DAYS,PRO_DAYS,normalizeTrialCode,trialCodeHash,isBootstrapTrialCode,isBootstrapProCode,trialStatus,activateTrial,TOUR_STEPS};
+if(typeof module!=='undefined')module.exports={parseNote,splitNote,balances,availableToday,parseAmount,TRIAL_DAYS,PRO_DAYS,normalizeTrialCode,trialCodeHash,isBootstrapTrialCode,isBootstrapProCode,trialStatus,activateTrial,normalizeReferralCode,referralLink,referralShareText,TOUR_STEPS};

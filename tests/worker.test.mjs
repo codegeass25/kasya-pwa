@@ -111,3 +111,210 @@ assert.strictEqual((await activateCode(env2,{code:proIssued.code,deviceId:'phone
 r2=await worker.fetch(new Request('https://x/webhook/messenger?hub.mode=subscribe&hub.verify_token=vt&hub.challenge=123'),{META_VERIFY_TOKEN:'vt'});
 assert.strictEqual(await r2.text(),'123');
 console.log('worker unique-device code tests pass');
+
+// ===== Plano A: referral + suki automation =====
+import {rewardsProfile,rewardsActivity,captureAttribution,normalizeReferralCode,manilaDate} from '../worker/src/index.js';
+const D=864e5;
+function freshEnv(){const m=new Map();
+ return{env:{KASYA_KV:{get:async k=>m.get(k)||null,put:async(k,v)=>m.set(k,v)}},store:m};}
+async function makeReferrer(env,psid,device,t){
+ const issued=await issueCode(env,{plan:'trial',psid,now:t});
+ const act=await activateCode(env,{code:issued.code,deviceId:device,now:t});
+ assert.strictEqual(act.ok,true);
+ assert.ok(/^KREF-[A-Z2-9]{8}$/.test(act.ownReferralCode),'referral code issued');
+ return{code:issued.code,ref:act.ownReferralCode,expiresAt:act.expiresAt};
+}
+assert.strictEqual(normalizeReferralCode(' kref-abcd2345 '),'KREF-ABCD2345');
+assert.strictEqual(normalizeReferralCode('KREF-SHORT'),'');
+assert.strictEqual(manilaDate(Date.UTC(2026,11,26,16,30)),'2026-12-27'); // UTC+8
+
+{ // referral capture -> first paid: friend +7 (37d), referrer +15, idempotent, renewal no retrigger
+ const {env}=freshEnv();const t=now;
+ const referrer=await makeReferrer(env,'ref-psid','ref-phone',t);
+ // friend captures attribution via trial issue (Messenger path uses same)
+ const friendTrial=await issueCode(env,{plan:'trial',psid:'friend-psid',now:t,referralCode:referrer.ref});
+ assert.strictEqual(friendTrial.referralCode,referrer.ref);
+ await activateCode(env,{code:friendTrial.code,deviceId:'friend-phone',now:t});
+ // earliest lock: a second referral code cannot replace attribution
+ const other=await makeReferrer(env,'other-psid','other-phone',t);
+ const cap2=await captureAttribution(env,{psid:'friend-psid',referralCode:other.ref},t);
+ assert.strictEqual(cap2.referralCode,referrer.ref);assert.strictEqual(cap2.reused,true);
+ // free/pool Pro must NOT trigger rewards
+ const freePro=await issueCode(env,{plan:'pro',psid:'friend-psid',now:t});
+ const freeAct=await activateCode(env,{code:freePro.code,deviceId:'friend-phone',now:t});
+ assert.strictEqual(freeAct.days,30);assert.strictEqual(freeAct.referral,null);
+ let prof=await rewardsProfile(env,{code:referrer.code,deviceId:'ref-phone',now:t});
+ assert.strictEqual(prof.paidReferrals,0);assert.strictEqual(prof.referralDaysEarned,0);
+ // first PAID Pro: friend 37 days, referrer +15
+ const paidPro=await issueCode(env,{plan:'pro',psid:'friend-psid',now:t,paid:true});
+ const paidAct=await activateCode(env,{code:paidPro.code,deviceId:'friend-phone',now:t});
+ assert.strictEqual(paidAct.days,37);
+ assert.deepStrictEqual([paidAct.referral.firstPaid,paidAct.referral.friendBonusDays,paidAct.referral.referrerCreditedDays],[true,7,15]);
+ prof=await rewardsProfile(env,{code:referrer.code,deviceId:'ref-phone',now:t});
+ assert.strictEqual(prof.expiresAt,referrer.expiresAt+15*D);
+ assert.deepStrictEqual([prof.paidReferrals,prof.referralDaysEarned,prof.referralDaysPending],[1,15,0]);
+ assert.ok(prof.referredCount>=1);
+ // idempotent repeat activation + profile: no double credit
+ const again=await activateCode(env,{code:paidPro.code,deviceId:'friend-phone',now:t+D});
+ assert.strictEqual(again.expiresAt,paidAct.expiresAt);
+ prof=await rewardsProfile(env,{code:referrer.code,deviceId:'ref-phone',now:t+D});
+ assert.strictEqual(prof.referralDaysEarned,15);
+ // renewal (second paid Pro) never re-triggers
+ const renewal=await issueCode(env,{plan:'pro',psid:'friend-psid',now:t+40*D,paid:true});
+ const renewalAct=await activateCode(env,{code:renewal.code,deviceId:'friend-phone',now:t+40*D});
+ assert.strictEqual(renewalAct.days,30);
+ assert.strictEqual(renewalAct.referral.firstPaid,false);
+ prof=await rewardsProfile(env,{code:referrer.code,deviceId:'ref-phone',now:t+40*D});
+ assert.strictEqual(prof.referralDaysEarned,15);
+ // wrong device cannot read profile / ping activity
+ assert.strictEqual((await rewardsProfile(env,{code:referrer.code,deviceId:'stranger',now:t})).reason,'bound');
+ assert.strictEqual((await rewardsActivity(env,{code:referrer.code,deviceId:'stranger',now:t})).reason,'bound');
+ console.log('plano A referral first-paid tests pass');
+}
+{ // self-referral blocked: same PSID and same device; unknown code does not lock
+ const {env}=freshEnv();const t=now;
+ const me=await makeReferrer(env,'me-psid','me-phone',t);
+ const capSelf=await captureAttribution(env,{psid:'me-psid',referralCode:me.ref},t);
+ assert.strictEqual(capSelf.ok,false);assert.strictEqual(capSelf.reason,'self-referral');
+ const capUnknown=await captureAttribution(env,{psid:'new-psid',referralCode:'KREF-ZZZZZZZZ'},t);
+ assert.strictEqual(capUnknown.ok,false);
+ // unknown did not lock: genuine code still captures after
+ const capOk=await captureAttribution(env,{psid:'new-psid',referralCode:me.ref},t);
+ assert.strictEqual(capOk.ok,true);
+ // same-device self-referral at activation: no bonus
+ const {env:env2}=freshEnv();
+ const me2=await makeReferrer(env2,'a-psid','shared-phone',t);
+ const pro=await issueCode(env2,{plan:'pro',psid:'b-psid',now:t,paid:true,referralCode:me2.ref});
+ const act=await activateCode(env2,{code:pro.code,deviceId:'shared-phone',now:t});
+ assert.strictEqual(act.days,30);assert.strictEqual(act.referral.friendBonusDays,0);
+ const prof=await rewardsProfile(env2,{code:me2.code,deviceId:'shared-phone',now:t});
+ assert.strictEqual(prof.paidReferrals,0);
+ console.log('plano A self-referral tests pass');
+}
+{ // app ?ref= attribution at trial activation, carried to paid Pro
+ const {env}=freshEnv();const t=now;
+ const referrer=await makeReferrer(env,'r2-psid','r2-phone',t);
+ const trial=await issueCode(env,{plan:'trial',psid:'f2-psid',now:t});
+ await activateCode(env,{code:trial.code,deviceId:'f2-phone',now:t,referralCode:referrer.ref});
+ const pro=await issueCode(env,{plan:'pro',psid:'f2-psid',now:t,paid:true});
+ const act=await activateCode(env,{code:pro.code,deviceId:'f2-phone',now:t});
+ assert.strictEqual(act.days,37);
+ console.log('plano A app-ref attribution tests pass');
+}
+{ // caps: rolling 30d cap -> pending, credited later when window opens
+ const {env}=freshEnv();const t=now;
+ const referrer=await makeReferrer(env,'cap-psid','cap-phone',t);
+ for(let i=0;i<3;i++){
+  const pro=await issueCode(env,{plan:'pro',psid:'cap-friend-'+i,now:t,paid:true,referralCode:referrer.ref});
+  const act=await activateCode(env,{code:pro.code,deviceId:'cap-friend-phone-'+i,now:t});
+  assert.strictEqual(act.days,37);
+ }
+ let prof=await rewardsProfile(env,{code:referrer.code,deviceId:'cap-phone',now:t});
+ assert.deepStrictEqual([prof.paidReferrals,prof.referralDaysEarned,prof.referralDaysPending],[3,30,15]);
+ // 31 days later rolling window opened: pending credits on profile check
+ prof=await rewardsProfile(env,{code:referrer.code,deviceId:'cap-phone',now:t+31*D});
+ assert.deepStrictEqual([prof.referralDaysEarned,prof.referralDaysPending],[45,0]);
+ assert.strictEqual(prof.expiresAt,referrer.expiresAt+45*D);
+ console.log('plano A rolling-cap pending tests pass');
+}
+{ // caps: 60 banked-day cap -> deterministic partial credit + pending
+ const {env}=freshEnv();const t=now;
+ const issued=await issueCode(env,{plan:'pro',psid:'bank-psid',days:90,now:t,paid:true});
+ const act0=await activateCode(env,{code:issued.code,deviceId:'bank-phone',now:t});
+ const ref=act0.ownReferralCode;
+ // 30 credited at t and 30 at t+31 (rolling cap each time); segments
+ // [t+90,t+150) are fully banked, so the 5th friend at t+62 pends.
+ for(const [i,at] of [[0,t],[1,t],[2,t+31*D],[3,t+31*D],[4,t+62*D]]){
+  const pro=await issueCode(env,{plan:'pro',psid:'bank-friend-'+i,now:at,paid:true,referralCode:ref});
+  await activateCode(env,{code:pro.code,deviceId:'bank-friend-phone-'+i,now:at});
+ }
+ let prof=await rewardsProfile(env,{code:issued.code,deviceId:'bank-phone',now:t+62*D});
+ assert.deepStrictEqual([prof.referralDaysEarned,prof.referralDaysPending,prof.paidReferrals],[60,15,5]);
+ // At t+100 only 50 banked days remain unexpired: partial credit 10, 5 pending.
+ prof=await rewardsProfile(env,{code:issued.code,deviceId:'bank-phone',now:t+100*D});
+ assert.deepStrictEqual([prof.referralDaysEarned,prof.referralDaysPending],[70,5]);
+ console.log('plano A banked-cap partial tests pass');
+}
+{ // suki trial: 5 distinct Manila days => +3 once; same-day dedupe
+ const {env}=freshEnv();const t=Date.UTC(2026,11,26,0,0); // Manila 08:00
+ const trial=await issueCode(env,{plan:'trial',psid:'suki-psid',now:t});
+ const act=await activateCode(env,{code:trial.code,deviceId:'suki-phone',now:t});
+ let out;
+ for(let i=0;i<5;i++)out=await rewardsActivity(env,{code:trial.code,deviceId:'suki-phone',now:t+i*D});
+ assert.strictEqual(out.rewardGranted,3);
+ assert.strictEqual(out.expiresAt,act.expiresAt+3*D);
+ assert.deepStrictEqual([out.suki.activeDays,out.suki.target,out.suki.earned],[5,5,true]);
+ out=await rewardsActivity(env,{code:trial.code,deviceId:'suki-phone',now:t+4*D}); // same day repeat
+ assert.strictEqual(out.alreadyRecorded,true);assert.strictEqual(out.rewardGranted,0);
+ out=await rewardsActivity(env,{code:trial.code,deviceId:'suki-phone',now:t+5*D}); // 6th day, no second reward
+ assert.strictEqual(out.rewardGranted,0);assert.strictEqual(out.expiresAt,act.expiresAt+3*D);
+ console.log('plano A suki trial tests pass');
+}
+{ // suki Pro: 20 days in cycle => +7 once per cycle, next cycle earns again
+ const {env}=freshEnv();const t=Date.UTC(2026,11,26,0,0);
+ const pro=await issueCode(env,{plan:'pro',psid:'pro-suki',days:90,now:t,paid:true});
+ const act=await activateCode(env,{code:pro.code,deviceId:'pro-phone',now:t});
+ let out;
+ for(let i=0;i<20;i++)out=await rewardsActivity(env,{code:pro.code,deviceId:'pro-phone',now:t+i*D});
+ assert.strictEqual(out.rewardGranted,7);
+ assert.strictEqual(out.expiresAt,act.expiresAt+7*D);
+ out=await rewardsActivity(env,{code:pro.code,deviceId:'pro-phone',now:t+20*D});
+ assert.strictEqual(out.rewardGranted,0); // same cycle, no repeat
+ for(let i=0;i<20;i++)out=await rewardsActivity(env,{code:pro.code,deviceId:'pro-phone',now:t+(30+i)*D});
+ assert.strictEqual(out.rewardGranted,7); // cycle 2 earns again
+ assert.strictEqual(out.expiresAt,act.expiresAt+14*D);
+ assert.strictEqual(out.suki.cycle,1);
+ console.log('plano A suki pro tests pass');
+}
+{ // Messenger: TRIAL with ref, REFER progress, PRO with ref; trial reissue carries attribution
+ const {env}=freshEnv();const t=now;
+ const referrer=await makeReferrer(env,'msg-ref-psid','msg-ref-phone',t);
+ const sent=[];
+ const menv={...env,MESSENGER_SEND:async(psid,message)=>{sent.push({psid,message});return true}};
+ await handleMessengerEvent(menv,{sender:{id:'msg-friend'},message:{text:'KASYA TRIAL '+referrer.ref}},t);
+ assert.ok(sent.at(-1).message.text.includes('KAHOY7-'));
+ assert.ok(sent.at(-1).message.text.includes(referrer.ref));
+ // activate friend trial, then REFER returns own code + progress
+ const friendCode=sent.at(-1).message.text.match(/KAHOY7-[A-Z2-9]{8}/)[0];
+ await activateCode(env,{code:friendCode,deviceId:'msg-friend-phone',now:t});
+ await handleMessengerEvent(menv,{sender:{id:'msg-friend'},message:{text:'KASYA REFER'}},t);
+ assert.ok(/KREF-[A-Z2-9]{8}/.test(sent.at(-1).message.text));
+ assert.ok(sent.at(-1).message.text.includes('https://kasya.mdmsportal.uk/?ref=KREF-'));
+ assert.ok(sent.at(-1).message.text.includes('Suki:'));
+ // stranger with no entitlement is prompted to trial
+ await handleMessengerEvent(menv,{sender:{id:'msg-stranger'},message:{text:'KASYA REWARDS'}},t);
+ assert.ok(sent.at(-1).message.text.includes('KASYA TRIAL'));
+ // PRO with ref captures attribution + QR flow preserved
+ await handleMessengerEvent(menv,{sender:{id:'msg-pro-friend'},message:{text:'KASYA PRO '+referrer.ref}},t);
+ assert.ok(sent.at(-2).message.attachment,'QR image sent');
+ assert.ok(sent.at(-1).message.text.includes('+7 days'));
+ // trial reissue (bound device) keeps same expiry and attribution
+ const re=await issueCode(env,{plan:'trial',psid:'msg-friend',now:t+D});
+ assert.strictEqual(re.reissued,true);assert.strictEqual(re.referralCode,referrer.ref);
+ console.log('plano A messenger tests pass');
+}
+{ // owner approve: auth, paid issuance tied to PSID, bonus preview, activation credits
+ const {env}=freshEnv();const t=now;
+ const referrer=await makeReferrer(env,'own-ref-psid','own-ref-phone',t);
+ await captureAttribution(env,{psid:'buyer-psid',referralCode:referrer.ref},t);
+ let r=await worker.fetch(new Request('https://x/api/pro/approve',{method:'POST',body:JSON.stringify({psid:'buyer-psid'})}),{...env,OWNER_API_KEY:'own'});
+ assert.strictEqual(r.status,401);
+ r=await worker.fetch(new Request('https://x/api/pro/approve',{method:'POST',headers:{Authorization:'Bearer own'},body:JSON.stringify({})}),{...env,OWNER_API_KEY:'own'});
+ assert.strictEqual(r.status,400);
+ r=await worker.fetch(new Request('https://x/api/pro/approve',{method:'POST',headers:{Authorization:'Bearer own'},body:JSON.stringify({psid:'buyer-psid'})}),{...env,OWNER_API_KEY:'own'});
+ const approved=await r.json();
+ assert.strictEqual(approved.ok,true);assert.strictEqual(approved.paid,true);
+ assert.deepStrictEqual([approved.referral.attributed,approved.referral.friendBonusDays],[true,7]);
+ assert.ok(approved.message.includes(approved.code));
+ const act=await activateCode(env,{code:approved.code,deviceId:'buyer-phone',now:Date.now()});
+ assert.strictEqual(act.days,37);
+ const prof=await rewardsProfile(env,{code:referrer.code,deviceId:'own-ref-phone',now:Date.now()});
+ assert.strictEqual(prof.referralDaysEarned,15);
+ // rewards endpoints via fetch
+ r=await worker.fetch(new Request('https://x/api/rewards/profile',{method:'POST',body:JSON.stringify({code:referrer.code,deviceId:'own-ref-phone'})}),env);
+ assert.strictEqual((await r.json()).ok,true);
+ r=await worker.fetch(new Request('https://x/api/rewards/activity',{method:'POST',body:JSON.stringify({code:referrer.code,deviceId:'wrong'})}),env);
+ assert.strictEqual((await r.json()).reason,'bound');
+ console.log('plano A owner approve tests pass');
+}
+console.log('plano A rewards tests pass');

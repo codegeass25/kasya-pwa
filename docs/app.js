@@ -48,7 +48,7 @@ function render(){
 }
 window.payBill=i=>{S.bills[i].paid=!S.bills[i].paid;save()};
 function showTab(name){document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active',b.dataset.tab===name));['home','money','insights','settings'].forEach(t=>$('tab-'+t).classList.toggle('hidden',t!==name))}
-document.querySelectorAll('nav button').forEach(btn=>btn.onclick=()=>{buzz();showTab(btn.dataset.tab);scrollTo({top:0,behavior:'smooth'})});
+document.querySelectorAll('nav button').forEach(btn=>btn.onclick=()=>{buzz();showTab(btn.dataset.tab);if(btn.dataset.tab==='settings')loadRewards();scrollTo({top:0,behavior:'smooth'})});
 document.querySelectorAll('.examples button').forEach(b=>b.onclick=()=>{$('note').value=b.dataset.ex;$('parseBtn').click()});
 const AI_ENDPOINT=localStorage.getItem('kasya-ai-endpoint')||'https://kasya-ai.akashiangelroy.workers.dev';
 // AI is the brain: when online, KASYA AI always decides category + Cash In/Out.
@@ -82,7 +82,9 @@ $('parseBtn').onclick=async()=>{
   :'<p class="hint" style="margin:12px 0 0">⚠️ '+(res.offline?'Offline ka':'Dili maabot ang AI')+' — emergency parser lang ni, i-check ang Cash In/Out</p>';
  $('review').innerHTML=pending.length?src+pending.map(e=>`<div class="row"><span>${e.title} <span class="pill">${e.direction==='in'?'Cash In':'Cash Out'} · ${e.category||'Other'} · ${e.wallet}${e.person?' · '+e.person:''}${e.due?' · due '+e.due:''}</span></span><b>${peso(e.amount)}</b></div>`).join(''):'<p class="hint" style="margin-top:12px">Wala masabti. Sulayi: “Lunch 150”</p>';
  $('saveBtn').classList.toggle('hidden',!pending.length)};
-$('saveBtn').onclick=()=>{S.entries.push(...pending);pending=[];$('note').value='';$('review').innerHTML='';$('saveBtn').classList.add('hidden');save();toast('Na-save! Mitubo ang Kahoy 🌿')};
+$('saveBtn').onclick=()=>{const genuine=pending.length>0&&!tourSample;
+ S.entries.push(...pending);pending=[];$('note').value='';$('review').innerHTML='';$('saveBtn').classList.add('hidden');save();toast('Na-save! Mitubo ang Kahoy 🌿');
+ if(genuine)pingSukiActivity();}; // suki: genuine saved entry only, never blocks save
 $('addBill').onclick=()=>{if($('billAmt').value){S.bills.push({name:$('billName').value||'Bill',amount:+$('billAmt').value,paid:false});$('billName').value=$('billAmt').value='';save()}};
 $('addGoal').onclick=()=>{if($('goalAmt').value){S.goals.push({name:$('goalName').value||'Goal',amount:+$('goalAmt').value});$('goalName').value=$('goalAmt').value='';save()}};
 $('saveSetup').onclick=()=>{S.name=$('name').value;S.payday=+$('payday').value||15;S.opening={Cash:+$('openCash').value||0,GCash:+$('openGCash').value||0,BPI:+$('openBPI').value||0};save();toast('Na-save ang setup ✓')};
@@ -319,8 +321,116 @@ function enterApp(fromOnboarding){
  $('name').value=S.name||'';$('payday').value=S.payday;
  $('openCash').value=S.opening.Cash||0;$('openGCash').value=S.opening.GCash||0;$('openBPI').value=S.opening.BPI||0;
  render();
+ loadRewards();flushSukiQueue();
  if(!tourDone())setTimeout(startTour,fromOnboarding?650:900);
 }
+
+/* ===== Plano A rewards UI: referral + suki =====
+   Referral: share your KREF code/link; friend +7 days and you +15 days
+   automatic on their first paid Pro. Suki: distinct active days with a
+   genuine saved entry (server Asia/Manila date) — trial 5=>+3 once,
+   Pro 20 in a 30-day cycle=>+7 once per cycle. Offline entry saves are
+   queued and synced later; the sync day is what counts. */
+let rewardsProfile=null;
+function storedReferralCode(){
+ try{return normalizeReferralCode(localStorage.getItem('kasya-ref')||'')}catch(e){return ''}}
+function captureReferralFromUrl(){
+ try{const r=new URLSearchParams(location.search).get('ref');
+  if(r&&normalizeReferralCode(r))localStorage.setItem('kasya-ref',normalizeReferralCode(r));}catch(e){}
+ const ref=storedReferralCode();
+ if(ref&&$('trialRef')&&!$('trialRef').value)$('trialRef').value=ref;
+ return ref;
+}
+async function rewardsFetch(path){
+ if(!trialState||!trialState.code)return null;
+ const ctl=new AbortController();const t=setTimeout(()=>ctl.abort(),6000);
+ try{
+  const r=await fetch(AI_ENDPOINT.replace(/\/$/,'')+path,
+   {method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({code:trialState.code,deviceId:deviceId()}),signal:ctl.signal});
+  clearTimeout(t);
+  if(!r.ok)return null;
+  return await r.json();
+ }catch(e){clearTimeout(t);return null}
+}
+function applyRewardsExpiry(d){
+ if(d&&d.ok&&d.expiresAt&&trialState&&d.expiresAt!==trialState.expiresAt){
+  trialState={...trialState,plan:d.plan||trialState.plan,expiresAt:d.expiresAt};
+  saveTrial();render();
+ }
+}
+function renderRewards(){
+ const el=$('rewardsBody');if(!el)return;
+ if(!trialState||!trialState.code){
+  el.innerHTML='<p class="hint">Para ma-activate ang rewards, i-redeem balik ang <b>samang code</b> nga imong gigamit sa Trial card sa ibabaw (dili ma-extend, ma-restore ra ang rewards profile nimo).</p>';
+  return;
+ }
+ const d=rewardsProfile;
+ if(!d||!d.ok){
+  el.innerHTML='<p class="hint">Dili pa ma-load ang rewards (offline o wala pa na-sync). Mag-log lang og kita/gasto kada adlaw — ma-count ra na pagbalik sa internet.</p>'
+   +'<button class="ghost" id="rewardsRetry">↻ Sulayi balik</button>';
+  const b=$('rewardsRetry');if(b)b.onclick=()=>loadRewards(true);
+  return;
+ }
+ const suki=d.suki||{activeDays:0,target:5,rewardDays:3,earned:false};
+ const pct=Math.min(100,Math.round(suki.activeDays/suki.target*100));
+ const ref=d.referralCode||'',link=d.referralLink||referralLink(ref);
+ const msgLink='https://m.me/WhatIfPinoyStories?text='+encodeURIComponent('KASYA TRIAL '+ref);
+ el.innerHTML=
+  '<p class="hint">I-share imong referral code sa higala. Kung mo-start siya sa iyang <b>first paid Pro</b>, makakuha siyag <b>+7 days</b> ug ikaw <b>+15 days</b> automatic. Dili ma-transfer, dili ma-cash.</p>'
+  +'<div class="refcode">'+ref+'</div>'
+  +'<div class="rewardbtns"><button class="cta" id="shareRefBtn">📤 I-share ang link</button>'
+  +'<button class="ghost" id="copyRefBtn">Kopyaha ang code</button></div>'
+  +'<a class="msgbtn" href="'+msgLink+'" target="_blank" rel="noopener">💬 Messenger link para sa higala (“KASYA TRIAL '+ref+'”)</a>'
+  +'<div class="row"><span>Paid referrals</span><b>'+(d.paidReferrals||0)+'</b></div>'
+  +'<div class="row"><span>Referral days earned</span><b>'+(d.referralDaysEarned||0)+' ka adlaw</b></div>'
+  +(d.referralDaysPending?'<div class="row"><span>Pending (cap)</span><b>'+d.referralDaysPending+' ka adlaw</b></div>':'')
+  +'<div class="row" style="border:0;padding-bottom:0"><span>Suki: '+suki.activeDays+'/'+suki.target+' active days</span><b>'+(suki.earned?'Earned +'+suki.rewardDays+' ✓':'+'+suki.rewardDays+' days')+'</b></div>'
+  +'<div class="barwrap"><div class="bar" style="width:'+pct+'%"></div></div>'
+  +'<p class="hint" style="margin:0">Mag-log og tinuod nga kita o gasto sa lain-laing adlaw. '
+  +(d.plan==='pro'?'20 ka active days sulod sa 30-day cycle = +7 days, kausa kada cycle.':'5 ka active days sulod sa trial = +3 days, kausa ra.')
+  +' Kung offline ka, ma-queue ang entry ug ang adlaw sa pag-sync maoy ma-count.</p>';
+ $('shareRefBtn').onclick=async()=>{buzz();
+  const text=referralShareText(ref);
+  if(navigator.share){try{await navigator.share({title:'KASYA',text,url:link});return}catch(e){if(e&&e.name==='AbortError')return}}
+  try{await navigator.clipboard.writeText(text);toast('Na-kopya ang referral link ✓')}
+  catch(e){toast(link)}};
+ $('copyRefBtn').onclick=async()=>{buzz();
+  try{await navigator.clipboard.writeText(ref);toast('Na-kopya: '+ref)}
+  catch(e){toast(ref)}};
+}
+async function loadRewards(manual){
+ if(!trialState||!trialState.code){renderRewards();return null}
+ if(!navigator.onLine){renderRewards();return null}
+ const d=await rewardsFetch('/api/rewards/profile');
+ if(d&&d.ok){rewardsProfile=d;applyRewardsExpiry(d);
+  if(d.referralDaysCreditedNow)toast('🎁 Referral reward: +'+d.referralDaysCreditedNow+' ka adlaw!');}
+ else if(manual)toast('Dili ma-load ang rewards karon');
+ renderRewards();
+ return d;
+}
+function queueSukiPing(){
+ try{const q=JSON.parse(localStorage.getItem('kasya-activity-queue')||'null');
+  localStorage.setItem('kasya-activity-queue',JSON.stringify({count:((q&&q.count)||0)+1,queuedAt:Date.now()}));}catch(e){}
+}
+async function pingSukiActivity(fromQueue){
+ if(!trialState||!trialState.code||!navigator.onLine){if(!fromQueue)queueSukiPing();return false}
+ const d=await rewardsFetch('/api/rewards/activity');
+ if(!d||!d.ok){if(!fromQueue)queueSukiPing();return false}
+ rewardsProfile=d;applyRewardsExpiry(d);renderRewards();
+ if(d.rewardGranted)setTimeout(()=>toast('🎉 Suki reward: +'+d.rewardGranted+' ka adlaw!'),600);
+ else if(d.referralDaysCreditedNow)setTimeout(()=>toast('🎁 Referral reward: +'+d.referralDaysCreditedNow+' ka adlaw!'),600);
+ return true;
+}
+async function flushSukiQueue(){
+ let q=null;try{q=JSON.parse(localStorage.getItem('kasya-activity-queue')||'null')}catch(e){}
+ if(!q||!q.count)return;
+ // Same-day pings dedupe server-side, so one sync covers the queue;
+ // the server (Asia/Manila) date of the sync is the counted day.
+ if(await pingSukiActivity(true)){
+  try{localStorage.removeItem('kasya-activity-queue')}catch(e){}}
+}
+addEventListener('online',()=>{flushSukiQueue();loadRewards()});
 
 /* ===== Trial gate: 7 days, code from the Page bot =====
    Validation order: Worker /api/trial/validate (KV revocation/expiry or
@@ -333,17 +443,19 @@ function deviceId(){let id=null;try{id=localStorage.getItem('kasya-device-id')}c
   try{localStorage.setItem('kasya-device-id',id)}catch(e){}}return id}
 try{trialState=JSON.parse(localStorage.getItem('kasya-trial')||'null')}catch(e){}
 function saveTrial(){try{localStorage.setItem('kasya-trial',JSON.stringify(trialState))}catch(e){}}
-async function redeemTrial(rawCode){
+async function redeemTrial(rawCode,referralInput){
  const code=normalizeTrialCode(rawCode);
  if(!code)return{ok:false,msg:'Ibutang una ang code, Pare.'};
  const prev=trialState;
- if(prev&&trialStatus(prev).expired&&prev.codeHash===trialCodeHash(code))
-  return{ok:false,msg:'Expired na kana nga trial code. Mag-Pro na lang, Pare — scan ang QR sa ubos.'};
+ // Referral attribution: gate field wins, else stored ?ref= capture.
+ // Server locks the earliest valid code; later changes are ignored.
+ let referralCode=normalizeReferralCode(referralInput||'')||storedReferralCode();
+ if(referralCode)try{localStorage.setItem('kasya-ref',referralCode)}catch(e){}
  if(navigator.onLine){
   try{
    const ctl=new AbortController();const t=setTimeout(()=>ctl.abort(),6000);
    const r=await fetch(AI_ENDPOINT.replace(/\/$/,'')+'/api/trial/validate',
-    {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code,deviceId:deviceId()}),signal:ctl.signal});
+    {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code,deviceId:deviceId(),referralCode}),signal:ctl.signal});
    clearTimeout(t);
    if(r.ok){const d=await r.json();
     if(d.ok){trialState=activateTrial(code,Date.now(),d.days||(d.plan==='pro'?PRO_DAYS:TRIAL_DAYS),'worker',d.expiresAt,d.plan==='pro'?'pro':'trial');saveTrial();return{ok:true,plan:trialState.plan}}
@@ -361,6 +473,8 @@ async function redeemTrial(rawCode){
    }
   }catch(e){/* offline/unreachable: bootstrap list below */}
  }
+ if(prev&&trialStatus(prev).expired&&prev.codeHash===trialCodeHash(code)&&prev.plan!=='pro')
+  return{ok:false,msg:'Expired na kana nga trial code. Mag-Pro na lang, Pare — scan ang QR sa ubos.'};
  if(isBootstrapProCode(code)){
   trialState=activateTrial(code,Date.now(),PRO_DAYS,'local',0,'pro');saveTrial();return{ok:true,plan:'pro'};
  }
@@ -380,12 +494,14 @@ function showTrialGate(expired){
 }
 async function unlockWithCode(inputEl,errEl,btn){
  btn.disabled=true;const old=btn.textContent;btn.textContent='Nag-check…';
- const res=await redeemTrial(inputEl.value);
+ const res=await redeemTrial(inputEl.value,$('trialRef')?$('trialRef').value:'');
  btn.disabled=false;btn.textContent=old;
  if(!res.ok){if(errEl)errEl.textContent=res.msg;else toast(res.msg);buzz();return false}
  if(errEl)errEl.textContent='';
  $('trialGate').classList.add('hidden');
- toast(trialState&&trialState.plan==='pro'?'Pro unlocked! 30 ka adlaw ⭐':'Trial unlocked! 7 ka adlaw 🌿');
+ const daysLeft=trialStatus(trialState).daysLeft;
+ toast(trialState&&trialState.plan==='pro'?'Pro unlocked! '+daysLeft+' ka adlaw ⭐':'Trial unlocked! '+daysLeft+' ka adlaw 🌿');
+ loadRewards();flushSukiQueue();
  if(S.onboarded)enterApp();else showWelcome();
  return true;
 }
@@ -397,7 +513,9 @@ function startApp(){
  if(S.onboarded)enterApp();else showWelcome();
 }
 (async()=>{applyTheme(dark?'dark':'light');await idb.open();const raw=await idb.get('state');if(raw)try{S={...S,...JSON.parse(raw)}}catch(e){}
+ captureReferralFromUrl();
  const urlCode=normalizeTrialCode(new URLSearchParams(location.search).get('code')||localStorage.getItem('kasya-pending-code'));
+ if(!urlCode&&new URLSearchParams(location.search).get('ref'))history.replaceState(null,'',location.pathname);
  if(urlCode&&!trialStatus(trialState).active){
   /* Deep link (?code=): auto-fill + auto-redeem on THIS device/browser.
      Keep the code visible in the field and show the exact error if it
@@ -411,4 +529,4 @@ function startApp(){
   if(urlCode){try{localStorage.removeItem('kasya-pending-code')}catch(e){}history.replaceState(null,'',location.pathname)}
   startApp();
  }
- if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js?v=12',{updateViaCache:'none'})})();
+ if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js?v=13',{updateViaCache:'none'})})();

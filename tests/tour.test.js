@@ -15,5 +15,16 @@ assert.ok(app.includes('kasya-tour-done'),'shown-once persistence');
 assert.ok(app.includes('if(!tourDone())setTimeout(startTour'),'auto-start after onboarding');
 assert.ok(app.includes("$('tourBtn').onclick"),'replay wired');
 assert.ok(app.includes('tourSampleReview'),'sample review step');
-assert.ok(fs.readFileSync(__dirname+'/../docs/sw.js','utf8').includes('kasya-v12'),'SW bumped');
+assert.ok(fs.readFileSync(__dirname+'/../docs/sw.js','utf8').includes('kasya-v13'),'SW bumped');
+// Plano A rewards UI: Settings card, gate referral field, v13 assets
+for(const id of ['rewardsCard','rewardsBody','trialRef'])
+ assert.ok(html.includes('id="'+id+'"'),'missing element #'+id);
+assert.ok(html.includes('Referral ug Suki Rewards'),'rewards card title');
+assert.ok(html.includes('logic.js?v=13')&&html.includes('app.js?v=13'),'v13 assets');
+assert.ok(app.includes("sw.js?v=13"),'SW registration v13');
+assert.ok(app.includes('pingSukiActivity'),'suki ping wired');
+assert.ok(app.includes('kasya-activity-queue'),'offline suki queue');
+assert.ok(app.includes('captureReferralFromUrl'),'ref deep-link capture');
+assert.ok(app.includes('navigator.share'),'share button');
+assert.ok(!app.includes('v=12'),'no stale v12');
 console.log('guided tour pass (6 steps)');

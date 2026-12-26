@@ -57,3 +57,13 @@ assert.strictEqual(trialStatus(pro,t0).daysLeft,30);
 assert.strictEqual(trialStatus(pro,t0+29*864e5).active,true);
 assert.strictEqual(trialStatus(pro,t0+30*864e5).active,false);
 console.log('pro code pass');
+
+// Plano A referral helpers + raw code kept locally for rewards endpoints
+const {normalizeReferralCode,referralLink,referralShareText}=require('../docs/logic.js');
+assert.strictEqual(normalizeReferralCode(' kref-abcd2345 '),'KREF-ABCD2345');
+assert.strictEqual(normalizeReferralCode('KREF-ABC'),'');
+assert.strictEqual(normalizeReferralCode('hello'),'');
+assert.strictEqual(referralLink('KREF-ABCD2345'),'https://kasya.mdmsportal.uk/?ref=KREF-ABCD2345');
+assert.ok(referralShareText('KREF-ABCD2345').includes('?ref=KREF-ABCD2345'));
+assert.strictEqual(activateTrial('KAHOY7-37QJ74',t0).code,'KAHOY7-37QJ74');
+console.log('plano A referral helpers pass');

@@ -160,58 +160,355 @@ const CODE_ALPHA='ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 function randomCode(plan){const pre=plan==='pro'?'KPRO30':'KAHOY7';
  const r=crypto.getRandomValues(new Uint8Array(8));
  return pre+'-'+[...r].map(b=>CODE_ALPHA[b%CODE_ALPHA.length]).join('')}
-async function issueCode(env,{plan='trial',psid='',days,now=Date.now()}={}){
+
+/* ===== Plano A rewards: referral + suki (automatic crediting) =====
+   Referral: friend's FIRST paid Pro activation => friend +7 days,
+   referrer +15 days. Caps for referrer credits: max 30 days credited
+   per rolling 30 days and max 60 banked (unexpired) referral days;
+   excess waits in a pending ledger and is credited deterministically
+   on later profile/activity/activation checks when caps allow.
+   Suki: distinct Asia/Manila active days (server date, so backdating
+   entries cannot farm). Trial 5 days => +3 once; Pro 20 days in a
+   30-day cycle anchored at activation => +7 once per cycle.
+   GCash payment itself is still verified manually by the owner
+   (POST /api/pro/approve after receipt check); everything after the
+   paid code activates is automatic. Rewards are non-transferable. */
+const DAY_MS=864e5,REF_FRIEND_DAYS=7,REF_REFERRER_DAYS=15,
+ REF_ROLLING_CAP=30,REF_BANKED_CAP=60,APP_URL='https://kasya.mdmsportal.uk';
+function normalizeReferralCode(c){const s=String(c||'').trim().toUpperCase().replace(/\s+/g,'');
+ return /^KREF-[A-Z2-9]{8}$/.test(s)?s:''}
+function randomReferralCode(){const r=crypto.getRandomValues(new Uint8Array(8));
+ return 'KREF-'+[...r].map(b=>CODE_ALPHA[b%CODE_ALPHA.length]).join('')}
+function referralLink(ref){return APP_URL+'/?ref='+ref}
+function manilaDate(now=Date.now()){
+ return new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Manila',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(now));}
+async function kvGetJson(env,key){if(!env.KASYA_KV)return null;
+ try{const raw=await env.KASYA_KV.get(key);return raw?JSON.parse(raw):null}catch(e){return null}}
+async function kvPutJson(env,key,val){await env.KASYA_KV.put(key,JSON.stringify(val))}
+async function loadCodeRec(env,code){return kvGetJson(env,'code:'+code)}
+async function saveCodeRec(env,code,rec){await kvPutJson(env,'code:'+code,rec)}
+function ensureRewardFields(rec){
+ if(!Array.isArray(rec.referralLedger))rec.referralLedger=[];
+ if(!Array.isArray(rec.referralPending))rec.referralPending=[];
+ if(!Array.isArray(rec.referredKeys))rec.referredKeys=[];
+ if(!Array.isArray(rec.paidReferralKeys))rec.paidReferralKeys=[];
+ if(!Array.isArray(rec.sukiDays))rec.sukiDays=[];
+ if(!rec.sukiProDays||typeof rec.sukiProDays!=='object')rec.sukiProDays={};
+ if(!Array.isArray(rec.sukiProRewardedCycles))rec.sukiProRewardedCycles=[];
+ return rec;}
+async function ensureReferralCode(env,code,rec){
+ ensureRewardFields(rec);
+ if(rec.ownReferralCode&&normalizeReferralCode(rec.ownReferralCode)){
+  const owner=await env.KASYA_KV.get('ref:'+rec.ownReferralCode);
+  if(!owner||owner===code){if(!owner)await env.KASYA_KV.put('ref:'+rec.ownReferralCode,code);
+   return rec.ownReferralCode;}
+  rec.ownReferralCode=''; // transferred to a newer entitlement
+ }
+ for(let i=0;i<5;i++){const ref=randomReferralCode();
+  if(await env.KASYA_KV.get('ref:'+ref))continue;
+  rec.ownReferralCode=ref;await env.KASYA_KV.put('ref:'+ref,code);
+  await saveCodeRec(env,code,rec);return ref;}
+ return '';}
+async function referralOwner(env,ref){
+ ref=normalizeReferralCode(ref);if(!ref||!env.KASYA_KV)return null;
+ const code=await env.KASYA_KV.get('ref:'+ref);if(!code)return null;
+ const rec=await loadCodeRec(env,code);if(!rec)return null;
+ return{code,rec:ensureRewardFields(rec),ref};}
+function isSelfReferral(owner,{psidHash='',deviceHash='',code=''}={}){
+ if(!owner)return true;
+ if(code&&owner.code===code)return true;
+ if(psidHash&&owner.rec.psidHash&&owner.rec.psidHash===psidHash)return true;
+ if(deviceHash&&owner.rec.deviceHash&&owner.rec.deviceHash===deviceHash)return true;
+ return false;}
+/* Lock the earliest VALID attribution for a PSID. Invalid/self codes do
+   not lock, so a later genuine code before first payment still counts. */
+async function captureAttribution(env,{psid='',psidHash='',referralCode='',source=''}={},now=Date.now()){
+ if(!env.KASYA_KV)return{ok:false,reason:'kv-not-configured'};
+ psidHash=psidHash||(psid?await sha256Hex('psid:'+psid):'');
+ if(!psidHash)return{ok:false,reason:'psid-required'};
+ const existing=await kvGetJson(env,'psid-ref:'+psidHash);
+ if(existing&&existing.referralCode)
+  return{ok:true,referralCode:existing.referralCode,locked:true,reused:true,at:existing.at||0};
+ const ref=normalizeReferralCode(referralCode);
+ if(!ref)return{ok:false,reason:'invalid-referral'};
+ const owner=await referralOwner(env,ref);
+ if(!owner)return{ok:false,reason:'unknown-referral'};
+ if(isSelfReferral(owner,{psidHash}))return{ok:false,reason:'self-referral'};
+ await kvPutJson(env,'psid-ref:'+psidHash,{referralCode:ref,at:now,source});
+ if(!owner.rec.referredKeys.includes('psid:'+psidHash)){
+  owner.rec.referredKeys.push('psid:'+psidHash);
+  await saveCodeRec(env,owner.code,owner.rec);}
+ return{ok:true,referralCode:ref,locked:true,reused:false,at:now};}
+function bankedReferralDays(rec,now){
+ let banked=0;
+ for(const e of rec.referralLedger||[]){
+  const segStart=e.segmentStart||e.creditedAt||0,segEnd=e.segmentEnd||segStart+(e.days||0)*DAY_MS;
+  if(segEnd>now)banked+=Math.min(e.days||0,Math.max(0,(segEnd-Math.max(now,segStart))/DAY_MS));}
+ return Math.round(banked*1000)/1000;}
+function referralDaysEarned(rec){return (rec.referralLedger||[]).reduce((s,e)=>s+(e.days||0),0)}
+function referralDaysPending(rec){return (rec.referralPending||[]).reduce((s,e)=>s+(e.days||0),0)}
+/* Credit as much pending referral reward as the caps allow right now.
+   Mutates rec (expiry + ledger + pending); caller persists. */
+function processReferralPending(rec,now=Date.now()){
+ ensureRewardFields(rec);
+ let creditedNow=0;
+ if(rec.revoked)return creditedNow;
+ while(rec.referralPending.length){
+  const rolling=(rec.referralLedger||[])
+   .filter(e=>(e.creditedAt||0)>now-30*DAY_MS).reduce((s,e)=>s+(e.days||0),0);
+  const room=Math.min(REF_ROLLING_CAP-rolling,REF_BANKED_CAP-bankedReferralDays(rec,now));
+  if(room<=0)break;
+  const head=rec.referralPending[0],give=Math.min(head.days,Math.floor(room));
+  if(give<=0)break;
+  const segStart=Math.max(now,rec.expiresAt||0),segEnd=segStart+give*DAY_MS;
+  rec.expiresAt=segEnd;
+  rec.referralLedger.push({friendKey:head.friendKey||'',days:give,creditedAt:now,
+   earnedAt:head.earnedAt||now,segmentStart:segStart,segmentEnd:segEnd});
+  head.days-=give;creditedNow+=give;
+  if(head.days<=0)rec.referralPending.shift();else break;
+ }
+ return creditedNow;}
+async function creditReferrer(env,owner,friendKey,now){
+ ensureRewardFields(owner.rec);
+ if(!owner.rec.paidReferralKeys.includes(friendKey))owner.rec.paidReferralKeys.push(friendKey);
+ if(!owner.rec.referredKeys.includes(friendKey))owner.rec.referredKeys.push(friendKey);
+ const already=owner.rec.referralLedger.some(e=>e.friendKey===friendKey)
+  ||owner.rec.referralPending.some(e=>e.friendKey===friendKey);
+ let credited=0;
+ if(!already){
+  owner.rec.referralPending.push({friendKey,days:REF_REFERRER_DAYS,earnedAt:now});
+  credited=processReferralPending(owner.rec,now);
+ }else credited=processReferralPending(owner.rec,now);
+ await saveCodeRec(env,owner.code,owner.rec);
+ return{creditedDays:credited,pendingDays:referralDaysPending(owner.rec),
+  earnedDays:referralDaysEarned(owner.rec),expiresAt:owner.rec.expiresAt};}
+function sukiProgress(rec,now=Date.now()){
+ ensureRewardFields(rec);
+ if(rec.plan==='pro'){
+  const anchor=rec.activatedAt||now;
+  const cycle=Math.max(0,Math.floor((now-anchor)/(30*DAY_MS)));
+  const days=(rec.sukiProDays[String(cycle)]||[]).length;
+  return{plan:'pro',activeDays:days,target:20,rewardDays:7,cycle,
+   earned:rec.sukiProRewardedCycles.includes(cycle)};
+ }
+ return{plan:'trial',activeDays:rec.sukiDays.length,target:5,rewardDays:3,
+  earned:!!rec.sukiTrialRewarded};}
+async function rewardsProfile(env,{code,deviceId,now=Date.now()}={}){
+ code=String(code||'').trim().toUpperCase().replace(/\s+/g,'');
+ if(!code||!deviceId)return{ok:false,reason:'device-required'};
+ if(!env.KASYA_KV)return{ok:false,reason:'kv-not-configured'};
+ const rec=await loadCodeRec(env,code);
+ if(!rec)return{ok:false,reason:'unknown'};
+ if(rec.revoked)return{ok:false,reason:'revoked',plan:rec.plan};
+ const deviceHash=await sha256Hex('device:'+deviceId);
+ if(!rec.activatedAt||!rec.deviceHash)return{ok:false,reason:'not-activated',plan:rec.plan};
+ if(rec.deviceHash!==deviceHash)return{ok:false,reason:'bound',plan:rec.plan};
+ ensureRewardFields(rec);
+ const credited=processReferralPending(rec,now);
+ if(credited)await saveCodeRec(env,code,rec);
+ const ref=await ensureReferralCode(env,code,rec);
+ return{ok:true,plan:rec.plan,expiresAt:rec.expiresAt,
+  days:Math.max(0,Math.ceil(((rec.expiresAt||0)-now)/DAY_MS)),
+  referralCode:ref,referralLink:ref?referralLink(ref):'',
+  referredCount:rec.referredKeys.length,paidReferrals:rec.paidReferralKeys.length,
+  referralDaysEarned:referralDaysEarned(rec),referralDaysPending:referralDaysPending(rec),
+  referralDaysCreditedNow:credited,suki:sukiProgress(rec,now)};}
+async function rewardsActivity(env,{code,deviceId,now=Date.now()}={}){
+ code=String(code||'').trim().toUpperCase().replace(/\s+/g,'');
+ if(!code||!deviceId)return{ok:false,reason:'device-required'};
+ if(!env.KASYA_KV)return{ok:false,reason:'kv-not-configured'};
+ const rec=await loadCodeRec(env,code);
+ if(!rec)return{ok:false,reason:'unknown'};
+ if(rec.revoked)return{ok:false,reason:'revoked',plan:rec.plan};
+ const deviceHash=await sha256Hex('device:'+deviceId);
+ if(!rec.activatedAt||!rec.deviceHash)return{ok:false,reason:'not-activated',plan:rec.plan};
+ if(rec.deviceHash!==deviceHash)return{ok:false,reason:'bound',plan:rec.plan};
+ if((rec.expiresAt||0)<=now)return{ok:false,reason:'expired',plan:rec.plan,expiresAt:rec.expiresAt};
+ ensureRewardFields(rec);
+ const today=manilaDate(now);let rewardGranted=0,alreadyRecorded=false;
+ if(rec.plan==='pro'){
+  const cycle=Math.max(0,Math.floor((now-rec.activatedAt)/(30*DAY_MS))),key=String(cycle);
+  if(!Array.isArray(rec.sukiProDays[key]))rec.sukiProDays[key]=[];
+  if(rec.sukiProDays[key].includes(today))alreadyRecorded=true;
+  else rec.sukiProDays[key].push(today);
+  if(rec.sukiProDays[key].length>=20&&!rec.sukiProRewardedCycles.includes(cycle)){
+   rec.sukiProRewardedCycles.push(cycle);rec.expiresAt+=7*DAY_MS;rewardGranted=7;}
+ }else{
+  if(rec.sukiDays.includes(today))alreadyRecorded=true;
+  else rec.sukiDays.push(today);
+  if(rec.sukiDays.length>=5&&!rec.sukiTrialRewarded){
+   rec.sukiTrialRewarded=true;rec.expiresAt+=3*DAY_MS;rewardGranted=3;}
+ }
+ const credited=processReferralPending(rec,now);
+ await saveCodeRec(env,code,rec);
+ const profile=await rewardsProfile(env,{code,deviceId,now});
+ return{...profile,activityDate:today,alreadyRecorded,rewardGranted,
+  referralDaysCreditedNow:(profile.referralDaysCreditedNow||0)+credited};}
+async function issueCode(env,{plan='trial',psid='',days,now=Date.now(),paid=false,referralCode=''}={}){
  if(!env.KASYA_KV)return{ok:false,reason:'kv-not-configured'};
  plan=plan==='pro'?'pro':'trial';days=Math.min(90,Math.max(1,+days||(plan==='pro'?30:7)));
  const psidHash=psid?await sha256Hex('psid:'+psid):'';
+ // Attribution: earliest valid lock wins (Messenger/app capture before payment)
+ let attributedRef='';
+ if(psidHash){
+  if(referralCode){const cap=await captureAttribution(env,{psidHash,referralCode,source:'issue'},now);
+   if(cap.ok)attributedRef=cap.referralCode;}
+  if(!attributedRef){const locked=await kvGetJson(env,'psid-ref:'+psidHash);
+   if(locked&&locked.referralCode)attributedRef=locked.referralCode;}
+ }else if(referralCode&&normalizeReferralCode(referralCode)){
+  const owner=await referralOwner(env,referralCode);
+  if(owner)attributedRef=owner.ref;
+ }
  let carry=null; // reissue state when previous code is device-bound
  if(plan==='trial'&&psidHash){
   const prev=await env.KASYA_KV.get('psid:'+psidHash);
-  if(prev){const rec=JSON.parse(await env.KASYA_KV.get('code:'+prev)||'null');
+  if(prev){const rec=await loadCodeRec(env,prev);
    if(rec&&!rec.revoked&&(!rec.expiresAt||rec.expiresAt>now)){
-    if(!rec.deviceHash) // not yet activated anywhere: same code still works
-     return{ok:true,code:prev,plan,days:rec.days,reused:true,activated:false,expiresAt:rec.expiresAt||0};
+    if(!rec.deviceHash){ // not yet activated anywhere: same code still works
+     if(attributedRef&&!rec.referralCode){rec.referralCode=attributedRef;await saveCodeRec(env,prev,rec);}
+     return{ok:true,code:prev,plan,days:rec.days,reused:true,activated:false,
+      expiresAt:rec.expiresAt||0,referralCode:rec.referralCode||attributedRef||''};}
     // Bound to a device (maybe a lost/other browser): returning the same
     // code loops forever — it can never unlock here. Revoke it and issue
     // a FRESH code carrying the SAME expiry, so re-asking never extends
-    // the free trial. Capped to stop code farming.
+    // the free trial. Capped to stop code farming. Rewards state and
+    // attribution carry over so reissue cannot reset suki/referral.
     if((rec.reissues||0)>=5)return{ok:false,reason:'trial-used',plan};
-    rec.revoked=true;await env.KASYA_KV.put('code:'+prev,JSON.stringify(rec));
+    ensureRewardFields(rec);
     carry={expiresAt:rec.expiresAt,activatedAt:rec.activatedAt,reissues:(rec.reissues||0)+1,
-     days:Math.max(1,Math.ceil((rec.expiresAt-now)/864e5))};
+     days:Math.max(1,Math.ceil((rec.expiresAt-now)/864e5)),
+     referralCode:rec.referralCode||attributedRef||'',
+     ownReferralCode:rec.ownReferralCode||'',referralLedger:rec.referralLedger,
+     referralPending:rec.referralPending,referredKeys:rec.referredKeys,
+     paidReferralKeys:rec.paidReferralKeys,sukiDays:rec.sukiDays,
+     sukiTrialRewarded:!!rec.sukiTrialRewarded};
+    rec.revoked=true;rec.ownReferralCode='';await saveCodeRec(env,prev,rec);
    }else return{ok:false,reason:'trial-used',plan};} // one free trial per Messenger user
+ }
+ // Carry referral ownership/ledger from the user's previous entitlement
+ // (trial -> Pro, or Pro renewal) so pending rewards are never stranded.
+ let inherit=null;
+ if(psidHash&&!carry){
+  const prevPro=await env.KASYA_KV.get('psid-pro:'+psidHash);
+  const prevTrial=await env.KASYA_KV.get('psid:'+psidHash);
+  for(const prevCode of [prevPro,prevTrial]){
+   if(!prevCode)continue;
+   const prevRec=await loadCodeRec(env,prevCode);
+   if(prevRec&&(prevRec.ownReferralCode||(prevRec.referralPending||[]).length)){
+    ensureRewardFields(prevRec);
+    inherit={fromCode:prevCode,ownReferralCode:prevRec.ownReferralCode||'',
+     referralLedger:prevRec.referralLedger,referralPending:prevRec.referralPending,
+     referredKeys:prevRec.referredKeys,paidReferralKeys:prevRec.paidReferralKeys};
+    break;}
+  }
  }
  for(let i=0;i<5;i++){const code=randomCode(plan);
   if(await env.KASYA_KV.get('code:'+code))continue;
-  const rec={plan,days:carry?carry.days:days,psidHash,deviceHash:'',issuedAt:now,
+  const rec=ensureRewardFields({plan,days:carry?carry.days:days,psidHash,deviceHash:'',issuedAt:now,
    activatedAt:carry?carry.activatedAt:0,expiresAt:carry?carry.expiresAt:0,
-   reissues:carry?carry.reissues:0,revoked:false};
-  await env.KASYA_KV.put('code:'+code,JSON.stringify(rec));
+   reissues:carry?carry.reissues:0,revoked:false,paid:plan==='pro'&&!!paid,
+   referralCode:(carry&&carry.referralCode)||attributedRef||'',
+   ownReferralCode:(carry&&carry.ownReferralCode)||(inherit&&inherit.ownReferralCode)||'',
+   referralLedger:(carry&&carry.referralLedger)||(inherit&&inherit.referralLedger)||[],
+   referralPending:(carry&&carry.referralPending)||(inherit&&inherit.referralPending)||[],
+   referredKeys:(carry&&carry.referredKeys)||(inherit&&inherit.referredKeys)||[],
+   paidReferralKeys:(carry&&carry.paidReferralKeys)||(inherit&&inherit.paidReferralKeys)||[],
+   sukiDays:(carry&&carry.sukiDays)||[],sukiTrialRewarded:!!(carry&&carry.sukiTrialRewarded)});
+  await saveCodeRec(env,code,rec);
   if(plan==='trial'&&psidHash)await env.KASYA_KV.put('psid:'+psidHash,code);
-  return{ok:true,code,plan,days:rec.days,reused:false,reissued:!!carry,expiresAt:rec.expiresAt};}
+  if(plan==='pro'&&psidHash)await env.KASYA_KV.put('psid-pro:'+psidHash,code);
+  if(rec.ownReferralCode)await env.KASYA_KV.put('ref:'+rec.ownReferralCode,code);
+  if(inherit&&inherit.fromCode!==code){
+   const fromRec=await loadCodeRec(env,inherit.fromCode);
+   if(fromRec&&fromRec.ownReferralCode===rec.ownReferralCode){
+    fromRec.ownReferralCode='';fromRec.referralPending=[];fromRec.referralLedger=[];
+    await saveCodeRec(env,inherit.fromCode,fromRec);}}
+  return{ok:true,code,plan,days:rec.days,reused:false,reissued:!!carry,
+   expiresAt:rec.expiresAt,paid:!!rec.paid,referralCode:rec.referralCode||''};}
  return{ok:false,reason:'collision'};
 }
-async function activateCode(env,{code,deviceId,now=Date.now()}={}){
+async function activateCode(env,{code,deviceId,now=Date.now(),referralCode=''}={}){
  code=String(code||'').trim().toUpperCase().replace(/\s+/g,'');
  if(!code||!deviceId)return{ok:false,reason:'device-required'};
  if(!env.KASYA_KV)return{ok:false,reason:'kv-not-configured'};
  const deviceHash=await sha256Hex('device:'+deviceId);
- let raw=await env.KASYA_KV.get('code:'+code),rec=raw?JSON.parse(raw):null;
+ let rec=await loadCodeRec(env,code);
  if(!rec){ // legacy KV seeds trial:/pro: and signed codes: adopt + bind on first activation
   const v=await validateTrial(code,env,now);
   if(!v.ok)return v;
-  rec={plan:v.plan,days:v.plan==='pro'?30:7,psidHash:'',deviceHash:'',issuedAt:now,activatedAt:0,expiresAt:0,revoked:false,legacy:true};
+  rec={plan:v.plan,days:v.plan==='pro'?30:7,psidHash:'',deviceHash:'',issuedAt:now,activatedAt:0,expiresAt:0,revoked:false,legacy:true,paid:false};
  }
+ ensureRewardFields(rec);
  if(rec.revoked)return{ok:false,reason:'revoked',plan:rec.plan};
  if(rec.deviceHash&&rec.deviceHash!==deviceHash)return{ok:false,reason:'bound',plan:rec.plan};
- if(!rec.activatedAt){rec.activatedAt=now;rec.deviceHash=deviceHash;
-  rec.expiresAt=now+(rec.days||(rec.plan==='pro'?30:7))*864e5;
-  await env.KASYA_KV.put('code:'+code,JSON.stringify(rec));}
- else if(!rec.deviceHash){rec.deviceHash=deviceHash; // reissued code: bind, keep carried expiry
-  await env.KASYA_KV.put('code:'+code,JSON.stringify(rec));}
- if(rec.expiresAt<=now)return{ok:false,reason:'expired',plan:rec.plan,expiresAt:rec.expiresAt};
+ const firstActivation=!rec.activatedAt;
+ // Resolve referral attribution BEFORE first paid activation completes:
+ // locked PSID attribution > code-record attribution > app-supplied ref.
+ let attributedRef=normalizeReferralCode(rec.referralCode);
+ if(rec.psidHash){
+  const locked=await kvGetJson(env,'psid-ref:'+rec.psidHash);
+  if(locked&&locked.referralCode)attributedRef=locked.referralCode;
+  else if(referralCode&&!attributedRef){
+   const cap=await captureAttribution(env,{psidHash:rec.psidHash,referralCode,source:'activate'},now);
+   if(cap.ok)attributedRef=cap.referralCode;}
+ }else if(referralCode&&!attributedRef){
+  const owner=await referralOwner(env,referralCode);
+  if(owner&&!isSelfReferral(owner,{deviceHash,code}))attributedRef=owner.ref;
+ }
+ if(attributedRef&&!rec.referralCode)rec.referralCode=attributedRef;
+ if(attributedRef){ // record referred identity on the referrer (counts)
+  const owner=await referralOwner(env,attributedRef);
+  if(owner&&!isSelfReferral(owner,{psidHash:rec.psidHash,deviceHash,code})){
+   const key=rec.psidHash?'psid:'+rec.psidHash:'device:'+deviceHash;
+   if(!owner.rec.referredKeys.includes(key)){
+    owner.rec.referredKeys.push(key);await saveCodeRec(env,owner.code,owner.rec);}}
+ }
+ if(firstActivation){rec.activatedAt=now;rec.deviceHash=deviceHash;
+  rec.expiresAt=now+(rec.days||(rec.plan==='pro'?30:7))*864e5;}
+ else if(!rec.deviceHash)rec.deviceHash=deviceHash; // reissued code: bind, keep carried expiry
+ if(rec.expiresAt<=now){await saveCodeRec(env,code,rec);
+  return{ok:false,reason:'expired',plan:rec.plan,expiresAt:rec.expiresAt};}
+ // Plano A referral reward: first PAID Pro activation only, idempotent.
+ let referral=null;
+ if(rec.plan==='pro'&&rec.paid&&!rec.referralRewardApplied){
+  const psidFirst=rec.psidHash?await kvGetJson(env,'psid-firstpaid:'+rec.psidHash):null;
+  const deviceFirst=await kvGetJson(env,'device-firstpaid:'+deviceHash);
+  const isFirstPaid=!psidFirst&&!deviceFirst;
+  if(isFirstPaid){
+   if(rec.psidHash)await kvPutJson(env,'psid-firstpaid:'+rec.psidHash,{code,at:now});
+   await kvPutJson(env,'device-firstpaid:'+deviceHash,{code,at:now});
+   rec.firstPaidAt=now;
+   let friendBonusDays=0,referrer=null;
+   if(attributedRef){
+    const owner=await referralOwner(env,attributedRef);
+    if(owner&&!isSelfReferral(owner,{psidHash:rec.psidHash,deviceHash,code})){
+     friendBonusDays=REF_FRIEND_DAYS;rec.expiresAt+=REF_FRIEND_DAYS*864e5;
+     const friendKey=rec.psidHash?'psid:'+rec.psidHash:'device:'+deviceHash;
+     referrer=await creditReferrer(env,owner,friendKey,now);
+    }
+   }
+   rec.referralRewardApplied=true;rec.friendBonusDays=friendBonusDays;
+   referral={attributed:!!attributedRef,referralCode:attributedRef||'',
+    firstPaid:true,friendBonusDays,
+    referrerCreditedDays:referrer?referrer.creditedDays:0,
+    referrerPendingDays:referrer?referrer.pendingDays:0};
+  }else{
+   rec.referralRewardApplied=true;rec.friendBonusDays=0;
+   referral={attributed:!!attributedRef,referralCode:attributedRef||'',
+    firstPaid:false,friendBonusDays:0,referrerCreditedDays:0,referrerPendingDays:0};
+  }
+ }else if(rec.plan==='pro'&&rec.paid&&rec.referralRewardApplied){
+  referral={attributed:!!attributedRef,referralCode:attributedRef||'',
+   firstPaid:!!rec.firstPaidAt,friendBonusDays:rec.friendBonusDays||0,
+   referrerCreditedDays:0,referrerPendingDays:0,alreadyApplied:true};
+ }
+ const credited=processReferralPending(rec,now);
+ await saveCodeRec(env,code,rec);
+ const ownRef=await ensureReferralCode(env,code,rec);
  return{ok:true,plan:rec.plan,expiresAt:rec.expiresAt,activatedAt:rec.activatedAt,
-  days:Math.ceil((rec.expiresAt-now)/864e5),source:'unique-device'};
+  days:Math.ceil((rec.expiresAt-now)/864e5),source:'unique-device',
+  referral,ownReferralCode:ownRef,referralLink:ownRef?referralLink(ownRef):'',
+  referralDaysCreditedNow:credited};
 }
 
 /* Messenger webhook: unique code per PSID (Meta instant-reply can only
@@ -219,6 +516,7 @@ async function activateCode(env,{code,deviceId,now=Date.now()}={}){
    Secrets: META_VERIFY_TOKEN, META_APP_SECRET (signature check),
    PAGE_ACCESS_TOKEN (Send API). Subscribe Page to messages webhook. */
 async function messengerSend(env,psid,message){
+ if(typeof env.MESSENGER_SEND==='function')return env.MESSENGER_SEND(psid,message); // test seam
  if(!env.PAGE_ACCESS_TOKEN)return false;
  const r=await fetch('https://graph.facebook.com/v21.0/me/messages?access_token='+encodeURIComponent(env.PAGE_ACCESS_TOKEN),
   {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({recipient:{id:psid},message})});
@@ -227,23 +525,43 @@ async function messengerSend(env,psid,message){
 async function handleMessengerEvent(env,ev,now=Date.now()){
  const psid=ev.sender&&ev.sender.id,text=String((ev.message&&ev.message.text)||'').trim().toUpperCase();
  if(!psid||!text||ev.message.is_echo)return;
+ const refMatch=text.match(/KREF-[A-Z2-9]{8}/);
+ const referralCode=refMatch?refMatch[0]:'';
+ if(/KASYA REFER|KASYA REWARDS|^REFER\b|^REWARDS\b/.test(text)){
+  const psidHash=await sha256Hex('psid:'+psid);
+  let code=env.KASYA_KV&&await env.KASYA_KV.get('psid-pro:'+psidHash);
+  let rec=code?await loadCodeRec(env,code):null;
+  if(!rec||rec.revoked){code=env.KASYA_KV&&await env.KASYA_KV.get('psid:'+psidHash);
+   rec=code?await loadCodeRec(env,code):null;}
+  if(!rec||rec.revoked||!rec.activatedAt||!rec.deviceHash){
+   await messengerSend(env,psid,{text:'Kumusta, Pare! 🌿 Mag-trial usa: type KASYA TRIAL, i-activate ang code sa app, dayon type KASYA REFER para sa imong referral code ug rewards progress.'});
+   return;}
+  ensureRewardFields(rec);
+  const credited=processReferralPending(rec,now);
+  if(credited)await saveCodeRec(env,code,rec);
+  const ref=await ensureReferralCode(env,code,rec);
+  const suki=sukiProgress(rec,now);
+  await messengerSend(env,psid,{text:'🎁 Imong KASYA referral code, Pare:\n\n'+ref+'\n\nI-share ni nga link sa imong higala:\n'+referralLink(ref)+'\n\nO ingna siya mo-message dinhi: “KASYA TRIAL '+ref+'”.\nKung mo-start siya sa iyang first paid Pro, makakuha siyag +7 days ug ikaw +15 days automatic.\n\nProgress nimo: '+rec.paidReferralKeys.length+' paid referral(s), '+referralDaysEarned(rec)+' referral day(s) earned'+(referralDaysPending(rec)?', '+referralDaysPending(rec)+' pending (cap)':'')+'.\nSuki: '+suki.activeDays+'/'+suki.target+' active days para sa +'+suki.rewardDays+' days'+(suki.earned?' (earned na ✓)':'')+'.'});
+  return;}
  if(/KASYA PRO|^PRO\b|BAYAD|GCASH|QR/.test(text)){
+  let captured=null;
+  if(referralCode)captured=await captureAttribution(env,{psid,referralCode,source:'messenger-pro'},now);
   await messengerSend(env,psid,{attachment:{type:'image',payload:{url:'https://kasya.mdmsportal.uk/assets/gcash-qr.png',is_reusable:true}}});
-  await messengerSend(env,psid,{text:'⭐ KASYA Pro ₱49/month, Pare!\n1) Scan ang GCash QR sa taas (QR only, walay number).\n2) Bayad ₱49.\n3) I-send dinhi ang resibo.\nHatagan ka og UNIQUE Pro code (30 ka adlaw, usa ra ka device).'});
+  await messengerSend(env,psid,{text:'⭐ KASYA Pro ₱49/month, Pare!\n1) Scan ang GCash QR sa taas (QR only, walay number).\n2) Bayad ₱49.\n3) I-send dinhi ang resibo.\nHatagan ka og UNIQUE Pro code (30 ka adlaw, usa ra ka device).'+(captured&&captured.ok?'\n\n🎁 Referral code na-save: '+captured.referralCode+'. Kung first paid Pro nimo ni, +7 days ka automatic (37 ka adlaw total).':'')});
   return;}
  if(/KASYA|TRIAL|CODE|KAHOY/.test(text)){
-  const out=await issueCode(env,{plan:'trial',psid,now});
-  if(out.ok)await messengerSend(env,psid,{text:'Kumusta, Pare! 🌿 '+(out.reissued?'Bag-o ni nga code — ang daan dili na mugana. ':'Mao ni IMONG unique KASYA 7-day FREE trial code ')+'(usa ra ka device, ayaw i-share):\n\n'+out.code+'\n\nI-open DINHI sa device/browser nga imo gamiton: https://kasya.mdmsportal.uk/?code='+out.code+'\nIsulat lang imong kwarta sama sa chat — si KASYA AI na mo-sort sa Cash In / Cash Out.'});
-  else if(out.reason==='trial-used')await messengerSend(env,psid,{text:'Nahuman na imong free trial, Pare 🌿 Type KASYA PRO para sa ₱49/month Pro (unique code, 30 ka adlaw).'});
+  const out=await issueCode(env,{plan:'trial',psid,now,referralCode});
+  if(out.ok)await messengerSend(env,psid,{text:'Kumusta, Pare! 🌿 '+(out.reissued?'Bag-o ni nga code — ang daan dili na mugana. ':'Mao ni IMONG unique KASYA 7-day FREE trial code ')+'(usa ra ka device, ayaw i-share):\n\n'+out.code+'\n\nI-open DINHI sa device/browser nga imo gamiton: https://kasya.mdmsportal.uk/?code='+out.code+'\nIsulat lang imong kwarta sama sa chat — si KASYA AI na mo-sort sa Cash In / Cash Out.\n\n🎁 Suki: mag-log og kita/gasto sa 5 ka lain-laing adlaw sulod sa trial, +3 days automatic. Type KASYA REFER para sa imong referral code.'+(out.referralCode?'\nReferral sa imong higala na-save ('+out.referralCode+') — +7 days ka sa imong first paid Pro.':'')});
+  else if(out.reason==='trial-used')await messengerSend(env,psid,{text:'Nahuman na imong free trial, Pare 🌿 Type KASYA PRO para sa ₱49/month Pro (unique code, 30 ka adlaw), o KASYA REFER para sa rewards progress nimo.'});
   else await messengerSend(env,psid,{text:'Kadiyot lang, Pare — message balik “KASYA TRIAL” unya.'});
   return;}
- await messengerSend(env,psid,{text:'Kumusta, Pare! 🌿 Type KASYA TRIAL para sa free 7-day KASYA trial code, o KASYA PRO para sa ₱49/month. App: kasya.mdmsportal.uk'});
+ await messengerSend(env,psid,{text:'Kumusta, Pare! 🌿 Type KASYA TRIAL para sa free 7-day KASYA trial code, KASYA PRO para sa ₱49/month, o KASYA REFER para sa referral/rewards. App: kasya.mdmsportal.uk'});
 }
 
 export default{async fetch(req,env){
  const c=cors(req),url=new URL(req.url);
  if(req.method==='OPTIONS')return new Response(null,{headers:c});
- if(url.pathname==='/health')return Response.json({ok:true,service:'kasya',ai:!!env.AI,model:env.AI_MODEL||DEFAULT_MODEL,trial:!!(env.TRIAL_SECRET||env.KASYA_KV),uniqueCodes:!!env.KASYA_KV,webhook:!!(env.META_VERIFY_TOKEN&&env.PAGE_ACCESS_TOKEN)},{headers:c});
+ if(url.pathname==='/health')return Response.json({ok:true,service:'kasya',ai:!!env.AI,model:env.AI_MODEL||DEFAULT_MODEL,trial:!!(env.TRIAL_SECRET||env.KASYA_KV),uniqueCodes:!!env.KASYA_KV,rewards:!!env.KASYA_KV,webhook:!!(env.META_VERIFY_TOKEN&&env.PAGE_ACCESS_TOKEN)},{headers:c});
  if(url.pathname==='/api/organize'&&req.method==='POST'){
   let body;try{body=await req.json()}catch(e){return Response.json({error:'bad json'},{status:400,headers:c})}
   const note=String(body.note||'').slice(0,500);
@@ -270,6 +588,33 @@ export default{async fetch(req,env){
  if(url.pathname==='/api/code/activate'&&req.method==='POST'){
   let body;try{body=await req.json()}catch(e){return Response.json({error:'bad json'},{status:400,headers:c})}
   return Response.json(await activateCode(env,body),{headers:c});
+ }
+ if((url.pathname==='/api/rewards/profile'||url.pathname==='/api/rewards/activity')&&req.method==='POST'){
+  let body;try{body=await req.json()}catch(e){return Response.json({error:'bad json'},{status:400,headers:c})}
+  const out=url.pathname.endsWith('/activity')
+   ?await rewardsActivity(env,body):await rewardsProfile(env,body);
+  return Response.json(out,{headers:c});
+ }
+ if(url.pathname==='/api/pro/approve'&&req.method==='POST'){
+  // Owner-only: call AFTER manually checking the GCash receipt.
+  // Issues a PAID Pro code tied to the buyer's PSID; stored referral
+  // attribution then credits friend +7 / referrer +15 automatically
+  // when the buyer activates. Returns the code for the owner to send.
+  if(!env.OWNER_API_KEY||req.headers.get('Authorization')!=='Bearer '+env.OWNER_API_KEY)
+   return Response.json({error:'unauthorized'},{status:401,headers:c});
+  let body={};try{body=await req.json()}catch(e){}
+  if(!body.psid)return Response.json({error:'psid required'},{status:400,headers:c});
+  const now=Date.now();
+  const out=await issueCode(env,{plan:'pro',psid:String(body.psid),days:body.days||30,
+   paid:true,referralCode:body.referralCode||'',now});
+  if(!out.ok)return Response.json(out,{headers:c});
+  const psidHash=await sha256Hex('psid:'+String(body.psid));
+  const alreadyFirstPaid=!!(await kvGetJson(env,'psid-firstpaid:'+psidHash));
+  const friendBonusDays=out.referralCode&&!alreadyFirstPaid?REF_FRIEND_DAYS:0;
+  return Response.json({...out,referral:{referralCode:out.referralCode||'',
+    attributed:!!out.referralCode,alreadyFirstPaid,friendBonusDays,
+    referrerDays:friendBonusDays?REF_REFERRER_DAYS:0},
+   message:'⭐ Salamat, Pare! Mao ni imong UNIQUE KASYA Pro code (usa ra ka device, ayaw i-share):\n\n'+out.code+'\n\nI-open dinhi: https://kasya.mdmsportal.uk/?code='+out.code+'\n'+(friendBonusDays?'🎁 Referral bonus: 37 ka adlaw ni (30 + 7) kay first paid Pro nimo.':'30 ka adlaw ni nga Pro.')},{headers:c});
  }
  if(url.pathname==='/api/trial/validate'&&req.method==='POST'){
   let body;try{body=await req.json()}catch(e){return Response.json({error:'bad json'},{status:400,headers:c})}
@@ -316,4 +661,6 @@ export default{async fetch(req,env){
  if(req.method==='PUT'){await env.KASYA_KV.put(key,await req.text());return Response.json({ok:true},{headers:c})}
  return Response.json({error:'not found'},{status:404,headers:c});
 }}
-export{sanitize,extractText,organize,signTrialCode,verifySignedTrialCode,validateTrial,issueCode,activateCode,handleMessengerEvent};
+export{sanitize,extractText,organize,signTrialCode,verifySignedTrialCode,validateTrial,issueCode,activateCode,handleMessengerEvent,
+ normalizeReferralCode,referralLink,manilaDate,captureAttribution,rewardsProfile,rewardsActivity,
+ processReferralPending,bankedReferralDays,sukiProgress};
