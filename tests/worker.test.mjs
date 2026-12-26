@@ -63,3 +63,41 @@ const kvPro={get:async k=>k==='pro:KASYAPRO-GXWGR6'?JSON.stringify({days:30}):nu
 v=await validateTrial('KASYAPRO-GXWGR6',{KASYA_KV:kvPro},now);
 assert.deepStrictEqual([v.ok,v.plan],[true,'pro']);
 console.log('worker pro tests pass');
+
+// Unique per-device codes: issue, bind, anti-share, expiry, one trial/PSID
+import {issueCode,activateCode,handleMessengerEvent} from '../worker/src/index.js';
+const store=new Map();
+const kv2={get:async k=>store.get(k)||null,put:async(k,v)=>store.set(k,v)};
+const env2={KASYA_KV:kv2};
+let issued=await issueCode(env2,{plan:'trial',psid:'psid-1',now});
+assert.ok(issued.ok&&/^KAHOY7-[A-Z2-9]{8}$/.test(issued.code));
+let again=await issueCode(env2,{plan:'trial',psid:'psid-1',now});
+assert.strictEqual(again.code,issued.code);assert.strictEqual(again.reused,true); // same user, same code
+let other=await issueCode(env2,{plan:'trial',psid:'psid-2',now});
+assert.notStrictEqual(other.code,issued.code); // unique per user
+let act=await activateCode(env2,{code:issued.code,deviceId:'phone-A',now});
+assert.deepStrictEqual([act.ok,act.plan,act.days],[true,'trial',7]);
+let react=await activateCode(env2,{code:issued.code,deviceId:'phone-A',now:now+2*864e5});
+assert.strictEqual(react.ok,true);assert.strictEqual(react.expiresAt,act.expiresAt); // idempotent, expiry unchanged
+let shared=await activateCode(env2,{code:issued.code,deviceId:'phone-B',now});
+assert.deepStrictEqual([shared.ok,shared.reason],[false,'bound']); // anti-share
+let expiredAct=await activateCode(env2,{code:issued.code,deviceId:'phone-A',now:now+8*864e5});
+assert.strictEqual(expiredAct.reason,'expired');
+let usedTrial=await issueCode(env2,{plan:'trial',psid:'psid-1',now:now+8*864e5});
+assert.strictEqual(usedTrial.reason,'trial-used'); // no second free trial
+let proIssued=await issueCode(env2,{plan:'pro',psid:'psid-1',now});
+assert.ok(proIssued.code.startsWith('KPRO30-'));
+let proAct=await activateCode(env2,{code:proIssued.code,deviceId:'phone-A',now});
+assert.deepStrictEqual([proAct.ok,proAct.plan,proAct.days],[true,'pro',30]);
+assert.strictEqual((await activateCode(env2,{code:proIssued.code,deviceId:'phone-B',now})).reason,'bound');
+assert.strictEqual((await activateCode(env2,{code:'KAHOY7-XXXXXX',deviceId:'phone-A',now})).reason,'unknown');
+assert.strictEqual((await activateCode({},{code:issued.code,deviceId:'phone-A',now})).reason,'kv-not-configured');
+// pool + reset-device + webhook verify via fetch
+let r2=await worker.fetch(new Request('https://x/api/code/pool',{method:'POST',headers:{Authorization:'Bearer own'},body:JSON.stringify({count:3,plan:'trial'})}),{KASYA_KV:kv2,OWNER_API_KEY:'own'});
+let pool=await r2.json();assert.strictEqual(new Set(pool.codes).size,3);
+r2=await worker.fetch(new Request('https://x/api/code/reset-device',{method:'POST',headers:{Authorization:'Bearer own'},body:JSON.stringify({code:proIssued.code})}),{KASYA_KV:kv2,OWNER_API_KEY:'own'});
+assert.strictEqual((await r2.json()).ok,true);
+assert.strictEqual((await activateCode(env2,{code:proIssued.code,deviceId:'phone-B',now})).ok,true); // owner reset rebinds
+r2=await worker.fetch(new Request('https://x/webhook/messenger?hub.mode=subscribe&hub.verify_token=vt&hub.challenge=123'),{META_VERIFY_TOKEN:'vt'});
+assert.strictEqual(await r2.text(),'123');
+console.log('worker unique-device code tests pass');

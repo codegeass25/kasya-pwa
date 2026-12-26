@@ -146,10 +146,90 @@ async function validateTrial(code,env,now=Date.now()){
  return{ok:false,reason:'unknown'};
 }
 
+
+/* ===== Unique per-device codes (anti-share) =====
+   KV record code:<CODE> {plan,days,psidHash,deviceHash,issuedAt,
+   activatedAt,expiresAt,revoked}. First activation binds the code to
+   ONE device id (hashed); same device re-activates idempotently with
+   the SAME expiry, any other device gets reason:'bound'. Expiry runs
+   from first activation: trial 7d, Pro 30d. One trial per Messenger
+   PSID (psid:<hash> -> code). Requires KASYA_KV. */
+async function sha256Hex(x){const b=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(String(x)));
+ return [...new Uint8Array(b)].map(v=>v.toString(16).padStart(2,'0')).join('')}
+const CODE_ALPHA='ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+function randomCode(plan){const pre=plan==='pro'?'KPRO30':'KAHOY7';
+ const r=crypto.getRandomValues(new Uint8Array(8));
+ return pre+'-'+[...r].map(b=>CODE_ALPHA[b%CODE_ALPHA.length]).join('')}
+async function issueCode(env,{plan='trial',psid='',days,now=Date.now()}={}){
+ if(!env.KASYA_KV)return{ok:false,reason:'kv-not-configured'};
+ plan=plan==='pro'?'pro':'trial';days=Math.min(90,Math.max(1,+days||(plan==='pro'?30:7)));
+ const psidHash=psid?await sha256Hex('psid:'+psid):'';
+ if(plan==='trial'&&psidHash){
+  const prev=await env.KASYA_KV.get('psid:'+psidHash);
+  if(prev){const rec=JSON.parse(await env.KASYA_KV.get('code:'+prev)||'null');
+   if(rec&&!rec.revoked&&(!rec.expiresAt||rec.expiresAt>now))
+    return{ok:true,code:prev,plan,days:rec.days,reused:true,activated:!!rec.activatedAt,expiresAt:rec.expiresAt||0};
+   return{ok:false,reason:'trial-used',plan};} // one free trial per Messenger user
+ }
+ for(let i=0;i<5;i++){const code=randomCode(plan);
+  if(await env.KASYA_KV.get('code:'+code))continue;
+  const rec={plan,days,psidHash,deviceHash:'',issuedAt:now,activatedAt:0,expiresAt:0,revoked:false};
+  await env.KASYA_KV.put('code:'+code,JSON.stringify(rec));
+  if(plan==='trial'&&psidHash)await env.KASYA_KV.put('psid:'+psidHash,code);
+  return{ok:true,code,plan,days,reused:false};}
+ return{ok:false,reason:'collision'};
+}
+async function activateCode(env,{code,deviceId,now=Date.now()}={}){
+ code=String(code||'').trim().toUpperCase().replace(/\s+/g,'');
+ if(!code||!deviceId)return{ok:false,reason:'device-required'};
+ if(!env.KASYA_KV)return{ok:false,reason:'kv-not-configured'};
+ const deviceHash=await sha256Hex('device:'+deviceId);
+ let raw=await env.KASYA_KV.get('code:'+code),rec=raw?JSON.parse(raw):null;
+ if(!rec){ // legacy KV seeds trial:/pro: and signed codes: adopt + bind on first activation
+  const v=await validateTrial(code,env,now);
+  if(!v.ok)return v;
+  rec={plan:v.plan,days:v.plan==='pro'?30:7,psidHash:'',deviceHash:'',issuedAt:now,activatedAt:0,expiresAt:0,revoked:false,legacy:true};
+ }
+ if(rec.revoked)return{ok:false,reason:'revoked',plan:rec.plan};
+ if(rec.deviceHash&&rec.deviceHash!==deviceHash)return{ok:false,reason:'bound',plan:rec.plan};
+ if(!rec.activatedAt){rec.activatedAt=now;rec.deviceHash=deviceHash;
+  rec.expiresAt=now+(rec.days||(rec.plan==='pro'?30:7))*864e5;
+  await env.KASYA_KV.put('code:'+code,JSON.stringify(rec));}
+ if(rec.expiresAt<=now)return{ok:false,reason:'expired',plan:rec.plan,expiresAt:rec.expiresAt};
+ return{ok:true,plan:rec.plan,expiresAt:rec.expiresAt,activatedAt:rec.activatedAt,
+  days:Math.ceil((rec.expiresAt-now)/864e5),source:'unique-device'};
+}
+
+/* Messenger webhook: unique code per PSID (Meta instant-reply can only
+   send ONE shared text, so dynamic codes need this webhook).
+   Secrets: META_VERIFY_TOKEN, META_APP_SECRET (signature check),
+   PAGE_ACCESS_TOKEN (Send API). Subscribe Page to messages webhook. */
+async function messengerSend(env,psid,message){
+ if(!env.PAGE_ACCESS_TOKEN)return false;
+ const r=await fetch('https://graph.facebook.com/v21.0/me/messages?access_token='+encodeURIComponent(env.PAGE_ACCESS_TOKEN),
+  {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({recipient:{id:psid},message})});
+ return r.ok;
+}
+async function handleMessengerEvent(env,ev,now=Date.now()){
+ const psid=ev.sender&&ev.sender.id,text=String((ev.message&&ev.message.text)||'').trim().toUpperCase();
+ if(!psid||!text||ev.message.is_echo)return;
+ if(/KASYA PRO|^PRO\b|BAYAD|GCASH|QR/.test(text)){
+  await messengerSend(env,psid,{attachment:{type:'image',payload:{url:'https://kasya.mdmsportal.uk/assets/gcash-qr.png',is_reusable:true}}});
+  await messengerSend(env,psid,{text:'⭐ KASYA Pro ₱49/month, Pare!\n1) Scan ang GCash QR sa taas (QR only, walay number).\n2) Bayad ₱49.\n3) I-send dinhi ang resibo.\nHatagan ka og UNIQUE Pro code (30 ka adlaw, usa ra ka device).'});
+  return;}
+ if(/KASYA|TRIAL|CODE|KAHOY/.test(text)){
+  const out=await issueCode(env,{plan:'trial',psid,now});
+  if(out.ok)await messengerSend(env,psid,{text:'Kumusta, Pare! 🌿 Mao ni IMONG unique KASYA 7-day FREE trial code (usa ra ka device, ayaw i-share):\n\n'+out.code+'\n\nI-open: https://kasya.mdmsportal.uk/?code='+out.code+'\nIsulat lang imong kwarta sama sa chat — si KASYA AI na mo-sort sa Cash In / Cash Out.'});
+  else if(out.reason==='trial-used')await messengerSend(env,psid,{text:'Nahuman na imong free trial, Pare 🌿 Type KASYA PRO para sa ₱49/month Pro (unique code, 30 ka adlaw).'});
+  else await messengerSend(env,psid,{text:'Kadiyot lang, Pare — message balik “KASYA TRIAL” unya.'});
+  return;}
+ await messengerSend(env,psid,{text:'Kumusta, Pare! 🌿 Type KASYA TRIAL para sa free 7-day KASYA trial code, o KASYA PRO para sa ₱49/month. App: kasya.mdmsportal.uk'});
+}
+
 export default{async fetch(req,env){
  const c=cors(req),url=new URL(req.url);
  if(req.method==='OPTIONS')return new Response(null,{headers:c});
- if(url.pathname==='/health')return Response.json({ok:true,service:'kasya',ai:!!env.AI,model:env.AI_MODEL||DEFAULT_MODEL,trial:!!(env.TRIAL_SECRET||env.KASYA_KV)},{headers:c});
+ if(url.pathname==='/health')return Response.json({ok:true,service:'kasya',ai:!!env.AI,model:env.AI_MODEL||DEFAULT_MODEL,trial:!!(env.TRIAL_SECRET||env.KASYA_KV),uniqueCodes:!!env.KASYA_KV,webhook:!!(env.META_VERIFY_TOKEN&&env.PAGE_ACCESS_TOKEN)},{headers:c});
  if(url.pathname==='/api/organize'&&req.method==='POST'){
   let body;try{body=await req.json()}catch(e){return Response.json({error:'bad json'},{status:400,headers:c})}
   const note=String(body.note||'').slice(0,500);
@@ -160,9 +240,40 @@ export default{async fetch(req,env){
   return Response.json({source:'fallback',entries:null},{headers:c});
  }
 
+
+ if(url.pathname==='/webhook/messenger'){
+  if(req.method==='GET'){const ok=url.searchParams.get('hub.mode')==='subscribe'&&env.META_VERIFY_TOKEN&&url.searchParams.get('hub.verify_token')===env.META_VERIFY_TOKEN;
+   return new Response(ok?url.searchParams.get('hub.challenge'):'forbidden',{status:ok?200:403,headers:c});}
+  if(req.method==='POST'){const raw=await req.text();
+   if(env.META_APP_SECRET){const sig=(req.headers.get('x-hub-signature-256')||'').replace('sha256=','');
+    const key=await crypto.subtle.importKey('raw',new TextEncoder().encode(env.META_APP_SECRET),{name:'HMAC',hash:'SHA-256'},false,['sign']);
+    const mac=[...new Uint8Array(await crypto.subtle.sign('HMAC',key,new TextEncoder().encode(raw)))].map(x=>x.toString(16).padStart(2,'0')).join('');
+    if(sig!==mac)return new Response('bad signature',{status:403,headers:c});}
+   let body;try{body=JSON.parse(raw)}catch(e){return new Response('bad json',{status:400,headers:c})}
+   for(const entry of body.entry||[])for(const ev of entry.messaging||[])await handleMessengerEvent(env,ev);
+   return new Response('EVENT_RECEIVED',{headers:c});}
+ }
+ if(url.pathname==='/api/code/activate'&&req.method==='POST'){
+  let body;try{body=await req.json()}catch(e){return Response.json({error:'bad json'},{status:400,headers:c})}
+  return Response.json(await activateCode(env,body),{headers:c});
+ }
  if(url.pathname==='/api/trial/validate'&&req.method==='POST'){
   let body;try{body=await req.json()}catch(e){return Response.json({error:'bad json'},{status:400,headers:c})}
+  if(body.deviceId)return Response.json(await activateCode(env,body),{headers:c}); // validate=activate+bind
   return Response.json(await validateTrial(body.code,env),{headers:c});
+ }
+ if((url.pathname==='/api/code/issue'||url.pathname==='/api/code/pool'||url.pathname==='/api/code/reset-device')&&req.method==='POST'){
+  if(!env.OWNER_API_KEY||req.headers.get('Authorization')!=='Bearer '+env.OWNER_API_KEY)
+   return Response.json({error:'unauthorized'},{status:401,headers:c});
+  let body={};try{body=await req.json()}catch(e){}
+  if(url.pathname==='/api/code/issue')return Response.json(await issueCode(env,body),{headers:c});
+  if(url.pathname==='/api/code/pool'){const n=Math.min(100,Math.max(1,+body.count||10)),codes=[];
+   for(let i=0;i<n;i++){const o=await issueCode(env,{plan:body.plan,days:body.days});if(o.ok)codes.push(o.code);}
+   return Response.json({ok:true,plan:body.plan==='pro'?'pro':'trial',codes},{headers:c});}
+  const code=String(body.code||'').trim().toUpperCase(),raw=env.KASYA_KV&&await env.KASYA_KV.get('code:'+code);
+  if(!raw)return Response.json({error:'code not found'},{status:404,headers:c});
+  const rec=JSON.parse(raw);rec.deviceHash='';await env.KASYA_KV.put('code:'+code,JSON.stringify(rec));
+  return Response.json({ok:true,reset:code,note:'next activation binds new device; expiry unchanged'},{headers:c});
  }
  if((url.pathname==='/api/trial/generate'||url.pathname==='/api/trial/revoke')&&req.method==='POST'){
   if(!env.OWNER_API_KEY||req.headers.get('Authorization')!=='Bearer '+env.OWNER_API_KEY)
@@ -178,7 +289,7 @@ export default{async fetch(req,env){
   if(!env.KASYA_KV)return Response.json({error:'KASYA_KV not configured'},{status:501,headers:c});
   const code=String(body.code||'').trim().toUpperCase();
   if(!code)return Response.json({error:'code required'},{status:400,headers:c});
-  await env.KASYA_KV.put('trial:'+code,JSON.stringify({revoked:true}));
+  await env.KASYA_KV.put('trial:'+code,JSON.stringify({revoked:true}));const _r=await env.KASYA_KV.get('code:'+code);if(_r){const _o=JSON.parse(_r);_o.revoked=true;await env.KASYA_KV.put('code:'+code,JSON.stringify(_o));}
   await env.KASYA_KV.put('pro:'+code,JSON.stringify({revoked:true}));
   return Response.json({ok:true,revoked:code},{headers:c});
  }
@@ -191,4 +302,4 @@ export default{async fetch(req,env){
  if(req.method==='PUT'){await env.KASYA_KV.put(key,await req.text());return Response.json({ok:true},{headers:c})}
  return Response.json({error:'not found'},{status:404,headers:c});
 }}
-export{sanitize,extractText,organize,signTrialCode,verifySignedTrialCode,validateTrial};
+export{sanitize,extractText,organize,signTrialCode,verifySignedTrialCode,validateTrial,issueCode,activateCode,handleMessengerEvent};

@@ -256,6 +256,9 @@ function enterApp(){
    unknown/unreachable/not-configured falls back to the bootstrap hash
    list in logic.js so the bot code also works offline. */
 let trialState=null;
+function deviceId(){let id=null;try{id=localStorage.getItem('kasya-device-id')}catch(e){}
+ if(!id){id=(crypto.randomUUID?crypto.randomUUID():'dev-'+Date.now()+'-'+Math.random().toString(36).slice(2));
+  try{localStorage.setItem('kasya-device-id',id)}catch(e){}}return id}
 try{trialState=JSON.parse(localStorage.getItem('kasya-trial')||'null')}catch(e){}
 function saveTrial(){try{localStorage.setItem('kasya-trial',JSON.stringify(trialState))}catch(e){}}
 async function redeemTrial(rawCode){
@@ -268,12 +271,20 @@ async function redeemTrial(rawCode){
   try{
    const ctl=new AbortController();const t=setTimeout(()=>ctl.abort(),6000);
    const r=await fetch(AI_ENDPOINT.replace(/\/$/,'')+'/api/trial/validate',
-    {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code}),signal:ctl.signal});
+    {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code,deviceId:deviceId()}),signal:ctl.signal});
    clearTimeout(t);
    if(r.ok){const d=await r.json();
     if(d.ok){trialState=activateTrial(code,Date.now(),d.days||(d.plan==='pro'?PRO_DAYS:TRIAL_DAYS),'worker',d.expiresAt,d.plan==='pro'?'pro':'trial');saveTrial();return{ok:true,plan:trialState.plan}}
     if(d.reason==='revoked')return{ok:false,msg:'Dili na valid kana nga code. Message sa Page para sa bag-o.'};
     if(d.reason==='expired')return{ok:false,msg:'Expired na kana nga code. Message sa Page para sa bag-ong code.'};
+    if(d.reason==='bound')return{ok:false,msg:'Nagamit na kana nga code sa laing device, Pare. Usa ra ka device kada code — message sa Page para sa imoha.'};
+    if(d.reason==='kv-not-configured'||d.reason==='unknown'){
+     /* Migration: shared bootstrap codes are REVOKED once the Worker
+        reports uniqueCodes (KV bound). Before that, bootstrap keeps
+        the gate working; after, only unique device-bound codes pass. */
+     try{const h=await (await fetch(AI_ENDPOINT.replace(/\/$/,'')+'/health')).json();
+      if(h.uniqueCodes)return{ok:false,msg:'Dili na valid ang daan nga shared code. Message sa Page: “KASYA TRIAL” para sa imong unique code.'};}catch(e){}
+    }
     /* reason unknown: fall through to bootstrap list */
    }
   }catch(e){/* offline/unreachable: bootstrap list below */}

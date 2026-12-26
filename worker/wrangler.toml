@@ -6,10 +6,11 @@ compatibility_date = "2026-12-26"
 [ai]
 binding = "AI"
 
-# Optional Pro sync:
+# REQUIRED for unique per-device codes + webhook bot:
 # [[kv_namespaces]]
 # binding = "KASYA_KV"
 # id = "PASTE_KV_ID"
+# Secrets: OWNER_API_KEY, META_VERIFY_TOKEN, META_APP_SECRET, PAGE_ACCESS_TOKEN
 # Secret: wrangler secret put OWNER_API_KEY
 # Trial codes: wrangler secret put TRIAL_SECRET   (any long random string;
 #   enables signed 7-day codes via POST /api/trial/generate, owner key)
