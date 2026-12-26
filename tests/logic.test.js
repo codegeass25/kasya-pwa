@@ -7,3 +7,8 @@ assert.strictEqual(balances(e,{Cash:4549}).Cash,4549-150-500-1000);
 let a=availableToday([],{Cash:3000},[{name:'Internet',amount:1500,paid:false}],15,new Date(2026,11,10));
 assert.strictEqual(a.reserved,1500);assert.ok(a.perDay>0);
 console.log('5/5 pass');
+let w=parseNote('Lunch 1000, gasolina 500, Lottery Ticket Win 10000');
+assert.strictEqual(w[2].kind,'income');assert.strictEqual(w[2].direction,'in');assert.strictEqual(w[2].category,'Income');
+assert.strictEqual(parseNote('nakadaog ko 5000')[0].direction,'in');
+assert.strictEqual(parseNote('refund Shopee 350 GCash')[0].kind,'income');
+console.log('lottery win fix pass');

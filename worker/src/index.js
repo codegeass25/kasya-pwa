@@ -20,7 +20,7 @@ async function organize(note,env){
  if(!env.AI)return null;
  const prompt=`You organize Filipino money notes (Tagalog/Bisaya/English) into JSON. Reply ONLY a JSON array, no prose.
 Each item: {"title":short label,"kind":one of ${KINDS.join('|')},"amount":number in pesos,"wallet":one of ${WALLETS.join('|')} (default Cash),"person":name or "","category":"Food|Transport|Bills|Shopping|Health|Family|Income|Debt|Savings|Other","direction":"in for income/borrow/collect else out","due":"day number or empty"}
-Rules: sweldo/salary=income; nagpautang/pinautang=lend; nangutang=borrow; bayad utang=repay; singil/nabayaran=collect; bill/kuryente/tubig/internet/rent=bill; ipon/save=save; padala/transfer=transfer; else expense. "1k"=1000.
+Rules: sweldo/salary/win/daog/nakadaog/prize/bonus/refund=income Cash In; nagpautang/pinautang=lend; nangutang=borrow; bayad utang=repay; singil/nabayaran=collect; bill/kuryente/tubig/internet/rent=bill; ipon/save=save; padala/transfer=transfer; else expense. "1k"=1000.
 Note: ${JSON.stringify(note)}`;
  const r=await env.AI.run(env.AI_MODEL||'@cf/meta/llama-3.1-8b-instruct',
   {messages:[{role:'system',content:'Reply only with a JSON array.'},{role:'user',content:prompt}],max_tokens:600,temperature:0.1});

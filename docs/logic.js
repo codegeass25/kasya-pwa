@@ -6,7 +6,7 @@ function parseNote(text){
  return parts.map(p=>{
   const low=p.toLowerCase(); const amt=parseAmount(p); if(!amt)return null;
   let kind='expense';
-  if(/sweldo|salary|payday|income|kita|bonus|allowance/.test(low))kind='income';
+  if(/sweldo|salary|payday|income|kita|bonus|allowance|win|won|daog|nakadaog|nanalo|panalo|prize|premyo|refund|rebate|cashback|reward|jackpot|lottery|lotto|swertres|gift|regalo|natanggap|nadawat|received|earning|kitaon/.test(low))kind='income';
   else if(/nagpautang|pinautang|pahiram|pinahiram|lend|lent/.test(low))kind='lend';
   else if(/nangutang|borrow|hiniram/.test(low))kind='borrow';
   else if(/bayad.*utang|nagbayad|repay|paid.*debt/.test(low))kind='repay';
@@ -15,7 +15,7 @@ function parseNote(text){
   else if(/save|ipon|tigom|goal/.test(low))kind='save';
   else if(/transfer|lipat|send.*gcash|padala/.test(low))kind='transfer';
   const wallet=WALLETS.find(w=>low.includes(w.toLowerCase()))||'Cash';
-  const CATS=[['Food',/lunch|dinner|breakfast|kaon|pagkaon|food|rice|bugas|grocer|palengke|ulam|snack|kape|coffee/],
+  const CATS=[['Income',/sweldo|salary|bonus|allowance|kita|win|won|daog|nakadaog|nanalo|panalo|prize|premyo|refund|rebate|cashback|reward|jackpot|lottery|lotto|swertres|gift|regalo|natanggap|nadawat|received/],['Food',/lunch|dinner|breakfast|kaon|pagkaon|food|rice|bugas|grocer|palengke|ulam|snack|kape|coffee/],
    ['Transport',/gas|gasolina|jeep|tricycle|taxi|grab|pamasahe|fare|toll|parking/],
    ['Bills',/bill|kuryente|electric|tubig|water|internet|wifi|rent|upa|load|subscription/],
    ['Shopping',/shopee|lazada|cod|order|palit|bili|shopping|damit|sapatos/],
