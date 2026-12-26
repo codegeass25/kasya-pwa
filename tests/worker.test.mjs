@@ -81,7 +81,17 @@ let react=await activateCode(env2,{code:issued.code,deviceId:'phone-A',now:now+2
 assert.strictEqual(react.ok,true);assert.strictEqual(react.expiresAt,act.expiresAt); // idempotent, expiry unchanged
 let shared=await activateCode(env2,{code:issued.code,deviceId:'phone-B',now});
 assert.deepStrictEqual([shared.ok,shared.reason],[false,'bound']); // anti-share
-let expiredAct=await activateCode(env2,{code:issued.code,deviceId:'phone-A',now:now+8*864e5});
+// Bot loop fix: messaging again after binding must NOT return same unusable
+// code — fresh code, old revoked, SAME expiry (no trial extension)
+let reissued=await issueCode(env2,{plan:'trial',psid:'psid-1',now:now+864e5});
+assert.strictEqual(reissued.ok,true);assert.strictEqual(reissued.reissued,true);
+assert.notStrictEqual(reissued.code,issued.code);
+assert.strictEqual(reissued.expiresAt,act.expiresAt);
+assert.strictEqual((await activateCode(env2,{code:issued.code,deviceId:'phone-A',now:now+864e5})).reason,'revoked');
+let actB=await activateCode(env2,{code:reissued.code,deviceId:'phone-B',now:now+864e5});
+assert.deepStrictEqual([actB.ok,actB.expiresAt],[true,act.expiresAt]); // unlocks new device
+assert.strictEqual((await activateCode(env2,{code:reissued.code,deviceId:'phone-C',now:now+864e5})).reason,'bound');
+let expiredAct=await activateCode(env2,{code:reissued.code,deviceId:'phone-B',now:now+8*864e5});
 assert.strictEqual(expiredAct.reason,'expired');
 let usedTrial=await issueCode(env2,{plan:'trial',psid:'psid-1',now:now+8*864e5});
 assert.strictEqual(usedTrial.reason,'trial-used'); // no second free trial

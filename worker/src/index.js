@@ -164,19 +164,31 @@ async function issueCode(env,{plan='trial',psid='',days,now=Date.now()}={}){
  if(!env.KASYA_KV)return{ok:false,reason:'kv-not-configured'};
  plan=plan==='pro'?'pro':'trial';days=Math.min(90,Math.max(1,+days||(plan==='pro'?30:7)));
  const psidHash=psid?await sha256Hex('psid:'+psid):'';
+ let carry=null; // reissue state when previous code is device-bound
  if(plan==='trial'&&psidHash){
   const prev=await env.KASYA_KV.get('psid:'+psidHash);
   if(prev){const rec=JSON.parse(await env.KASYA_KV.get('code:'+prev)||'null');
-   if(rec&&!rec.revoked&&(!rec.expiresAt||rec.expiresAt>now))
-    return{ok:true,code:prev,plan,days:rec.days,reused:true,activated:!!rec.activatedAt,expiresAt:rec.expiresAt||0};
-   return{ok:false,reason:'trial-used',plan};} // one free trial per Messenger user
+   if(rec&&!rec.revoked&&(!rec.expiresAt||rec.expiresAt>now)){
+    if(!rec.deviceHash) // not yet activated anywhere: same code still works
+     return{ok:true,code:prev,plan,days:rec.days,reused:true,activated:false,expiresAt:rec.expiresAt||0};
+    // Bound to a device (maybe a lost/other browser): returning the same
+    // code loops forever — it can never unlock here. Revoke it and issue
+    // a FRESH code carrying the SAME expiry, so re-asking never extends
+    // the free trial. Capped to stop code farming.
+    if((rec.reissues||0)>=5)return{ok:false,reason:'trial-used',plan};
+    rec.revoked=true;await env.KASYA_KV.put('code:'+prev,JSON.stringify(rec));
+    carry={expiresAt:rec.expiresAt,activatedAt:rec.activatedAt,reissues:(rec.reissues||0)+1,
+     days:Math.max(1,Math.ceil((rec.expiresAt-now)/864e5))};
+   }else return{ok:false,reason:'trial-used',plan};} // one free trial per Messenger user
  }
  for(let i=0;i<5;i++){const code=randomCode(plan);
   if(await env.KASYA_KV.get('code:'+code))continue;
-  const rec={plan,days,psidHash,deviceHash:'',issuedAt:now,activatedAt:0,expiresAt:0,revoked:false};
+  const rec={plan,days:carry?carry.days:days,psidHash,deviceHash:'',issuedAt:now,
+   activatedAt:carry?carry.activatedAt:0,expiresAt:carry?carry.expiresAt:0,
+   reissues:carry?carry.reissues:0,revoked:false};
   await env.KASYA_KV.put('code:'+code,JSON.stringify(rec));
   if(plan==='trial'&&psidHash)await env.KASYA_KV.put('psid:'+psidHash,code);
-  return{ok:true,code,plan,days,reused:false};}
+  return{ok:true,code,plan,days:rec.days,reused:false,reissued:!!carry,expiresAt:rec.expiresAt};}
  return{ok:false,reason:'collision'};
 }
 async function activateCode(env,{code,deviceId,now=Date.now()}={}){
@@ -194,6 +206,8 @@ async function activateCode(env,{code,deviceId,now=Date.now()}={}){
  if(rec.deviceHash&&rec.deviceHash!==deviceHash)return{ok:false,reason:'bound',plan:rec.plan};
  if(!rec.activatedAt){rec.activatedAt=now;rec.deviceHash=deviceHash;
   rec.expiresAt=now+(rec.days||(rec.plan==='pro'?30:7))*864e5;
+  await env.KASYA_KV.put('code:'+code,JSON.stringify(rec));}
+ else if(!rec.deviceHash){rec.deviceHash=deviceHash; // reissued code: bind, keep carried expiry
   await env.KASYA_KV.put('code:'+code,JSON.stringify(rec));}
  if(rec.expiresAt<=now)return{ok:false,reason:'expired',plan:rec.plan,expiresAt:rec.expiresAt};
  return{ok:true,plan:rec.plan,expiresAt:rec.expiresAt,activatedAt:rec.activatedAt,
@@ -219,7 +233,7 @@ async function handleMessengerEvent(env,ev,now=Date.now()){
   return;}
  if(/KASYA|TRIAL|CODE|KAHOY/.test(text)){
   const out=await issueCode(env,{plan:'trial',psid,now});
-  if(out.ok)await messengerSend(env,psid,{text:'Kumusta, Pare! 🌿 Mao ni IMONG unique KASYA 7-day FREE trial code (usa ra ka device, ayaw i-share):\n\n'+out.code+'\n\nI-open: https://kasya.mdmsportal.uk/?code='+out.code+'\nIsulat lang imong kwarta sama sa chat — si KASYA AI na mo-sort sa Cash In / Cash Out.'});
+  if(out.ok)await messengerSend(env,psid,{text:'Kumusta, Pare! 🌿 '+(out.reissued?'Bag-o ni nga code — ang daan dili na mugana. ':'Mao ni IMONG unique KASYA 7-day FREE trial code ')+'(usa ra ka device, ayaw i-share):\n\n'+out.code+'\n\nI-open DINHI sa device/browser nga imo gamiton: https://kasya.mdmsportal.uk/?code='+out.code+'\nIsulat lang imong kwarta sama sa chat — si KASYA AI na mo-sort sa Cash In / Cash Out.'});
   else if(out.reason==='trial-used')await messengerSend(env,psid,{text:'Nahuman na imong free trial, Pare 🌿 Type KASYA PRO para sa ₱49/month Pro (unique code, 30 ka adlaw).'});
   else await messengerSend(env,psid,{text:'Kadiyot lang, Pare — message balik “KASYA TRIAL” unya.'});
   return;}
