@@ -397,7 +397,7 @@ function startApp(){
  if(S.onboarded)enterApp();else showWelcome();
 }
 (async()=>{applyTheme(dark?'dark':'light');await idb.open();const raw=await idb.get('state');if(raw)try{S={...S,...JSON.parse(raw)}}catch(e){}
- const urlCode=normalizeTrialCode(new URLSearchParams(location.search).get('code'));
+ const urlCode=normalizeTrialCode(new URLSearchParams(location.search).get('code')||localStorage.getItem('kasya-pending-code'));
  if(urlCode&&!trialStatus(trialState).active){
   /* Deep link (?code=): auto-fill + auto-redeem on THIS device/browser.
      Keep the code visible in the field and show the exact error if it
@@ -406,9 +406,9 @@ function startApp(){
   showTrialGate(!!(trialState&&trialStatus(trialState).expired));
   $('trialCode').value=urlCode;
   const ok=await unlockWithCode($('trialCode'),$('trialErr'),$('trialBtn'));
-  if(ok)history.replaceState(null,'',location.pathname);
+  if(ok){try{localStorage.removeItem('kasya-pending-code')}catch(e){}history.replaceState(null,'',location.pathname)}
  }else{
-  if(urlCode)history.replaceState(null,'',location.pathname);
+  if(urlCode){try{localStorage.removeItem('kasya-pending-code')}catch(e){}history.replaceState(null,'',location.pathname)}
   startApp();
  }
- if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js')})();
+ if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js?v=12',{updateViaCache:'none'})})();
