@@ -176,7 +176,7 @@ textarea{resize:none}
   <div class="sheet">
     <div class="wordmark" aria-label="KASYA"><svg viewBox="0 0 70 76" fill="none" style="width:26px;height:32px;margin-bottom:2px"><path d="M14 18 L8 65 M14 45 Q26 43 43 65 M12 48 L46 29" stroke="currentColor" stroke-width="13" stroke-linecap="round"/><path d="M32 27 C36 9 58 10 69 0 C69 19 48 30 32 27Z" fill="#f5821f"/></svg><span class="asya" style="font-size:36px">ASYA</span></div>
     <h2 id="trialTitle">7-day free trial 🌿</h2>
-    <p id="trialMsg">Ibutang ang imong trial code para ma-open ang KASYA sulod sa 7 ka adlaw. Libre ra — walay card kinahanglan.</p>
+    <p id="trialMsg">Ibutang ang imong trial code para ma-open ang KASYA sulod sa 7 ka adlaw. Libre ra — walay card kinahanglan. Ang samang code pwede gamiton sa laing device (hangtod 3 ka devices) ug mo-appear didto ang imong synced records.</p>
     <input id="trialCode" placeholder="KAHOY7-XXXXXX" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="Trial code">
     <input id="trialRef" placeholder="Referral code (optional) KREF-XXXXXXXX" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="Referral code (optional)">
     <p style="font-size:14px;margin:8px 2px 0">Naa kay referral code gikan sa higala? Ibutang dinhi — +7 days ka sa imong first paid Pro.</p>
@@ -185,7 +185,7 @@ textarea{resize:none}
     <a class="msgbtn" href="https://m.me/WhatIfPinoyStories?text=KASYA%20TRIAL" target="_blank" rel="noopener">💬 Wala pa kay code? Message sa Page: “KASYA TRIAL”</a>
     <div class="probox hidden" id="gatePro">
       <h3>⭐ KASYA Pro ₱49/month</h3>
-      <p style="margin-bottom:0">Scan ang GCash QR, bayad ₱49, i-send ang resibo sa Page — makadawat ka og <b>Pro code</b> (30 ka adlaw). Ibutang ang Pro code sa ibabaw para ma-unlock.</p>
+      <p style="margin-bottom:0">Scan ang GCash QR, bayad ₱49, i-send ang resibo sa Page — makadawat ka og <b>Pro code</b> (30 ka adlaw). Ibutang ang Pro code sa ibabaw para ma-unlock; ang samang code pwede sa hangtod 3 ka devices ug mo-sync ang records.</p>
       <div class="qrslot"><img src="assets/gcash-qr.png" alt="GCash QR code" onerror="this.remove();this.parentElement.textContent='📷 GCash QR dinhi\n(i-upload pa sa tag-iya)'"></div>
       <p style="font-size:14px;margin:0">GCash QR only — walay number i-share. Ayaw pag-send og kwarta sa laing number.</p>
       <a class="msgbtn" href="https://m.me/WhatIfPinoyStories?text=KASYA%20PRO" target="_blank" rel="noopener">💬 Message sa Page: “KASYA PRO” + resibo</a>
@@ -254,7 +254,9 @@ textarea{resize:none}
     <p class="hint" style="margin:12px 0 0">Dark ang default. Pilia ang Light kung gusto nimo hayag.</p></div>
   <div class="card" id="trialCard"><h2>🌿 Trial</h2>
     <p class="hint" id="trialStatus">—</p>
-    <div class="inline" style="margin-top:0"><input id="trialCode2" placeholder="Bag-ong trial code" autocapitalize="characters" spellcheck="false"><button class="addbtn" id="trialBtn2" aria-label="Redeem trial code" style="font-size:16px;width:auto;padding:0 20px">Redeem</button></div></div>
+    <p class="hint">Ang samang code pwede gamiton sa hangtod 3 ka devices; mo-sync ang records. Ibutang dinhi ang bag-ong Pro code kung mag-renew ka.</p><div class="inline" style="margin-top:0"><input id="trialCode2" placeholder="Bag-ong trial/Pro code" autocapitalize="characters" spellcheck="false"><button class="addbtn" id="trialBtn2" aria-label="Redeem trial code" style="font-size:16px;width:auto;padding:0 20px">Redeem</button></div></div>
+  <div class="card" id="syncCard"><h2>🔐 Account sync</h2>
+    <div id="syncBody"><p class="hint">Nag-load sa sync status…</p></div></div>
   <div class="card" id="rewardsCard"><h2>🎁 Referral ug Suki Rewards</h2>
     <div id="rewardsBody"><p class="hint">Nag-load sa rewards…</p></div></div>
   <div class="card"><h2>Setup</h2>
@@ -269,13 +271,13 @@ textarea{resize:none}
     <button class="ghost" id="demoBtn">▶ Demo mode</button>
     <button class="ghost" id="installBtn">Install app sa home screen</button></div>
   <div class="card pro" id="proCard"><h2><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linejoin="round"><path d="m12 3 2.7 5.6 6.1.8-4.5 4.2 1.1 6-5.4-3-5.4 3 1.1-6L3.2 9.4l6.1-.8Z"/></svg>KASYA Pro ₱49/month</h2>
-    <p class="hint">Sync sa laing phone, backup, reports. Bayad ₱49 via GCash QR, send resibo sa Page, makadawat ka og Pro code (30 ka adlaw) — i-redeem sa Trial card sa ibabaw. Walay auto-charge.</p>
+    <p class="hint">Padayon ang encrypted sync sa hangtod 3 ka devices, backup, reports. Bayad ₱49 via GCash QR, send resibo sa Page, makadawat ka og Pro code (30 ka adlaw) — i-redeem sa Trial card sa ibabaw. Walay auto-charge.</p>
     <div class="qrslot"><img src="assets/gcash-qr.png" alt="GCash QR code" onerror="this.remove();this.parentElement.textContent='📷 GCash QR dinhi\n(i-upload pa sa tag-iya)'"></div>
     <p class="hint" style="text-align:center">GCash QR only — walay complete number i-show.</p>
     <button class="cta" id="proBtn">Gusto ko mag-Pro</button><div id="proMsg" style="margin-top:12px;font-weight:650"></div></div>
   <div class="card"><button class="ghost" id="exportBtn" style="margin-top:0">⬇ Export CSV</button>
     <button class="ghost" id="clearBtn">Burahin tanan data</button>
-    <p class="hint" style="margin:14px 0 0">Local-first: ang data naa ra sa imong phone. Walay account kinahanglan.</p></div>
+    <p class="hint" style="margin:14px 0 0">Local-first ug encrypted sync: ang records naa sa imong phone ug ciphertext ra ang naa sa server. Ang imong code maoy account key — ayaw i-share.</p></div>
 </section>
 </main>
 
@@ -300,4 +302,4 @@ textarea{resize:none}
   </div>
 </div>
 <div id="toast" role="status" aria-live="polite"></div>
-<script src="logic.js?v=13"></script><script src="app.js?v=13"></script></body></html>
+<script src="logic.js?v=14"></script><script src="app.js?v=14"></script></body></html>

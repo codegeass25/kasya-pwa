@@ -19,14 +19,16 @@ $('themeLight').onclick=()=>{buzz();applyTheme('light')};
 let db;const idb={open:()=>new Promise(r=>{const q=indexedDB.open('kasya',1);q.onupgradeneeded=()=>q.result.createObjectStore('kv');q.onsuccess=()=>{db=q.result;r()};q.onerror=()=>r()}),
 get:k=>new Promise(r=>{if(!db)return r(localStorage.getItem(k));const q=db.transaction('kv').objectStore('kv').get(k);q.onsuccess=()=>r(q.result);q.onerror=()=>r(null)}),
 set:(k,v)=>{localStorage.setItem(k,v);if(db)db.transaction('kv','readwrite').objectStore('kv').put(v,k)}};
-let S={entries:[],bills:[],goals:[],opening:{Cash:0,GCash:0,BPI:0},payday:15,name:'',onboarded:false};
+let S={entries:[],bills:[],goals:[],opening:{Cash:0,GCash:0,BPI:0},payday:15,name:'',onboarded:false,syncUpdatedAt:0,scalarUpdatedAt:0,resetAt:0};
+let demoMode=false;try{demoMode=localStorage.getItem('kasya-demo')==='1'}catch(e){}
 let pending=[];
 const buzz=()=>{try{navigator.vibrate&&navigator.vibrate(12)}catch(e){}};
 const toast=m=>{const el=$('toast');el.textContent=m;el.classList.add('show');setTimeout(()=>el.classList.remove('show'),2300);buzz()};
 const peso=n=>'₱'+Math.round(n).toLocaleString('en-PH');
 const leafSVG='<svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round"><path d="M5 19C5 10 12 4 20 4c0 8-5 15-13 15M5 19c3-6 7-9 11-11"/></svg>';
 const empty=m=>`<div class="empty">${leafSVG}<br>${m}</div>`;
-async function save(){idb.set('state',JSON.stringify(S));render()}
+async function save(opts={}){S=ensureSyncIds(S);idb.set('state',JSON.stringify(S));render();
+ if(opts.sync!==false&&!demoMode&&!tourSample)scheduleSync();}
 function render(){
  const a=availableToday(S.entries,S.opening,S.bills,S.payday);
  $('avail').textContent=peso(a.perDay);
@@ -46,9 +48,9 @@ function render(){
  const inc=S.entries.filter(e=>e.direction==='in').reduce((s,e)=>s+e.amount,0);
  $('insights').innerHTML=`<div class="row"><span>Kita / Income</span><b>${peso(inc)}</b></div><div class="row"><span>Gastos / Spending</span><b>${peso(spend)}</b></div><div class="row"><span>Records</span><b>${S.entries.length}</b></div><p class="hint" style="margin:14px 0 0">${spend>inc&&inc?'Mas dako ang gastos kaysa kita karon. Hinay-hinay lang, Pare.':'Ayos ang dagan sa imong Kahoy, Pare!'}</p>`;
 }
-window.payBill=i=>{S.bills[i].paid=!S.bills[i].paid;save()};
+window.payBill=i=>{S.bills[i].paid=!S.bills[i].paid;S.bills[i].updatedAt=Date.now();S.syncUpdatedAt=Date.now();save()};
 function showTab(name){document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active',b.dataset.tab===name));['home','money','insights','settings'].forEach(t=>$('tab-'+t).classList.toggle('hidden',t!==name))}
-document.querySelectorAll('nav button').forEach(btn=>btn.onclick=()=>{buzz();showTab(btn.dataset.tab);if(btn.dataset.tab==='settings')loadRewards();scrollTo({top:0,behavior:'smooth'})});
+document.querySelectorAll('nav button').forEach(btn=>btn.onclick=()=>{buzz();showTab(btn.dataset.tab);if(btn.dataset.tab==='settings'){loadRewards();renderSyncStatus()}scrollTo({top:0,behavior:'smooth'})});
 document.querySelectorAll('.examples button').forEach(b=>b.onclick=()=>{$('note').value=b.dataset.ex;$('parseBtn').click()});
 const AI_ENDPOINT=localStorage.getItem('kasya-ai-endpoint')||'https://kasya-ai.akashiangelroy.workers.dev';
 // AI is the brain: when online, KASYA AI always decides category + Cash In/Out.
@@ -64,7 +66,7 @@ async function organizeNote(note,onStatus){
     clearTimeout(t);
     const d=await r.json();
     if(d.source==='kasya-ai'&&d.entries&&d.entries.length)
-     return{entries:d.entries.map(e=>({...e,id:Date.now()+Math.random(),date:new Date().toISOString().slice(0,10)})),ai:true};
+     return{entries:d.entries.map(e=>({...e,id:(crypto.randomUUID?crypto.randomUUID():'e-'+Date.now()+'-'+Math.random()),createdAt:Date.now(),updatedAt:Date.now(),date:new Date().toISOString().slice(0,10)})),ai:true};
    }catch(e){/* retry */}
    if(attempt<3)await new Promise(r=>setTimeout(r,800*attempt));
   }
@@ -82,18 +84,19 @@ $('parseBtn').onclick=async()=>{
   :'<p class="hint" style="margin:12px 0 0">⚠️ '+(res.offline?'Offline ka':'Dili maabot ang AI')+' — emergency parser lang ni, i-check ang Cash In/Out</p>';
  $('review').innerHTML=pending.length?src+pending.map(e=>`<div class="row"><span>${e.title} <span class="pill">${e.direction==='in'?'Cash In':'Cash Out'} · ${e.category||'Other'} · ${e.wallet}${e.person?' · '+e.person:''}${e.due?' · due '+e.due:''}</span></span><b>${peso(e.amount)}</b></div>`).join(''):'<p class="hint" style="margin-top:12px">Wala masabti. Sulayi: “Lunch 150”</p>';
  $('saveBtn').classList.toggle('hidden',!pending.length)};
-$('saveBtn').onclick=()=>{const genuine=pending.length>0&&!tourSample;
- S.entries.push(...pending);pending=[];$('note').value='';$('review').innerHTML='';$('saveBtn').classList.add('hidden');save();toast('Na-save! Mitubo ang Kahoy 🌿');
+$('saveBtn').onclick=()=>{const genuine=pending.length>0&&!tourSample&&!demoMode;
+ const now=Date.now();pending.forEach(e=>{e.createdAt=e.createdAt||now;e.updatedAt=now});
+ S.entries.push(...pending);S.syncUpdatedAt=now;pending=[];$('note').value='';$('review').innerHTML='';$('saveBtn').classList.add('hidden');save();toast('Na-save! Mitubo ang Kahoy 🌿');
  if(genuine)pingSukiActivity();}; // suki: genuine saved entry only, never blocks save
-$('addBill').onclick=()=>{if($('billAmt').value){S.bills.push({name:$('billName').value||'Bill',amount:+$('billAmt').value,paid:false});$('billName').value=$('billAmt').value='';save()}};
-$('addGoal').onclick=()=>{if($('goalAmt').value){S.goals.push({name:$('goalName').value||'Goal',amount:+$('goalAmt').value});$('goalName').value=$('goalAmt').value='';save()}};
-$('saveSetup').onclick=()=>{S.name=$('name').value;S.payday=+$('payday').value||15;S.opening={Cash:+$('openCash').value||0,GCash:+$('openGCash').value||0,BPI:+$('openBPI').value||0};save();toast('Na-save ang setup ✓')};
-function demo(){S={entries:[{id:1,title:'Lunch',kind:'expense',category:'Food',direction:'out',due:'',amount:150,wallet:'Cash',person:'',date:new Date().toISOString().slice(0,10)}],bills:[{name:'Internet',amount:1699,paid:false}],goals:[{name:'Emergency fund',amount:10000}],opening:{Cash:4549,GCash:1250,BPI:8000},payday:15,name:'Angel',onboarded:true};enterApp(true);save();toast('Demo mode: Angel')}
+$('addBill').onclick=()=>{if($('billAmt').value){const now=Date.now();S.bills.push({id:(crypto.randomUUID?crypto.randomUUID():'b-'+now+'-'+Math.random()),createdAt:now,updatedAt:now,name:$('billName').value||'Bill',amount:+$('billAmt').value,paid:false});S.syncUpdatedAt=now;$('billName').value=$('billAmt').value='';save()}};
+$('addGoal').onclick=()=>{if($('goalAmt').value){const now=Date.now();S.goals.push({id:(crypto.randomUUID?crypto.randomUUID():'g-'+now+'-'+Math.random()),createdAt:now,updatedAt:now,name:$('goalName').value||'Goal',amount:+$('goalAmt').value});S.syncUpdatedAt=now;$('goalName').value=$('goalAmt').value='';save()}};
+$('saveSetup').onclick=()=>{S.name=$('name').value;S.payday=+$('payday').value||15;S.opening={Cash:+$('openCash').value||0,GCash:+$('openGCash').value||0,BPI:+$('openBPI').value||0};S.scalarUpdatedAt=S.syncUpdatedAt=Date.now();save();toast('Na-save ang setup ✓')};
+function demo(){demoMode=true;try{localStorage.setItem('kasya-demo','1')}catch(e){}S={entries:[{id:'demo-1',createdAt:0,updatedAt:0,title:'Lunch',kind:'expense',category:'Food',direction:'out',due:'',amount:150,wallet:'Cash',person:'',date:new Date().toISOString().slice(0,10)}],bills:[{name:'Internet',amount:1699,paid:false}],goals:[{name:'Emergency fund',amount:10000}],opening:{Cash:4549,GCash:1250,BPI:8000},payday:15,name:'Angel',onboarded:true,syncUpdatedAt:0,scalarUpdatedAt:0,resetAt:0};enterApp(true);save({sync:false});renderSyncStatus();toast('Demo mode: Angel — dili ma-sync')}
 $('demoBtn').onclick=demo;$('setupDemo').onclick=demo;
 $('replayBtn').onclick=()=>{showWelcome()};
 $('proBtn').onclick=()=>$('proMsg').textContent='Scan ang GCash QR, bayad ₱49, message sa Page “KASYA PRO” + resibo — makadawat ka og Pro code.';
 $('exportBtn').onclick=()=>{const csv='date,title,kind,amount,wallet\n'+S.entries.map(e=>[e.date,'"'+String(e.title).replace(/"/g,'""')+'"',e.kind,e.amount,e.wallet].join(',')).join('\n');const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));a.download='kasya.csv';a.click()};
-$('clearBtn').onclick=()=>{if(confirm('Burahin tanan data?')){S={entries:[],bills:[],goals:[],opening:{Cash:0,GCash:0,BPI:0},payday:15,name:'',onboarded:false};save();showWelcome()}};
+$('clearBtn').onclick=()=>{if(confirm('Burahin tanan data sa tanang devices?')){S=emptySyncState(Date.now());save();showWelcome()}};
 let deferred;addEventListener('beforeinstallprompt',e=>{e.preventDefault();
  if(trialStatus(trialState).active)deferred=e;}); // no install prompt while locked/expired
 $('installBtn').onclick=()=>{
@@ -300,7 +303,7 @@ $('setupNext').onclick=()=>{buzz();collect();
  if(step<3){step++;showStep();return}
  S.name=draft.name;S.payday=draft.payday;
  S.opening={Cash:+draft.Cash||0,GCash:+draft.GCash||0,BPI:+draft.BPI||0};
- S.onboarded=true;enterApp(true);save();
+ S.onboarded=true;S.scalarUpdatedAt=S.syncUpdatedAt=Date.now();enterApp(true);save();
  toast('Welcome to KASYA 🌱')};
 $('setupBack').onclick=()=>{collect();if(step>0){step--;showStep(true)}};
 function showWelcome(){
@@ -321,7 +324,7 @@ function enterApp(fromOnboarding){
  $('name').value=S.name||'';$('payday').value=S.payday;
  $('openCash').value=S.opening.Cash||0;$('openGCash').value=S.opening.GCash||0;$('openBPI').value=S.opening.BPI||0;
  render();
- loadRewards();flushSukiQueue();
+ loadRewards();flushSukiQueue();renderSyncStatus();
  if(!tourDone())setTimeout(startTour,fromOnboarding?650:900);
 }
 
@@ -430,13 +433,173 @@ async function flushSukiQueue(){
  if(await pingSukiActivity(true)){
   try{localStorage.removeItem('kasya-activity-queue')}catch(e){}}
 }
-addEventListener('online',()=>{flushSukiQueue();loadRewards()});
+addEventListener('online',()=>{flushSukiQueue();loadRewards();syncNow('online')});
+
+
+/* ===== Account sync: same code, up to 3 devices, encrypted records =====
+   Envelope encryption: a random AES-GCM-256 data key encrypts the
+   whole state payload. The data key is wrapped with a key derived
+   from the user's code via PBKDF2-HMAC-SHA-256 (210,000 iterations,
+   random 16-byte salt per wrap). The Worker/KV stores ciphertext,
+   IVs, salts and wrapped keys only — never plaintext records.
+   Trial -> Pro: redeeming a new code while the old code is known
+   rewraps the same data key for the new code, so records restore. */
+let syncMeta={accountId:'',version:0,lastSyncedAt:0,dirty:false,devicesUsed:0};
+try{syncMeta={...syncMeta,...JSON.parse(localStorage.getItem('kasya-sync')||'{}')}}catch(e){}
+let syncStatus=demoMode?'demo':(navigator.onLine?'idle':'offline');
+let syncInFlight=null,syncTimer=null;
+function saveSyncMeta(){try{localStorage.setItem('kasya-sync',JSON.stringify(syncMeta))}catch(e){}}
+function syncCryptoOk(){return !!(crypto&&crypto.subtle&&crypto.getRandomValues)}
+function b64(bytes){let bin='';new Uint8Array(bytes).forEach(b=>bin+=String.fromCharCode(b));return btoa(bin)}
+function unb64(str){const bin=atob(str);const out=new Uint8Array(bin.length);
+ for(let i=0;i<bin.length;i++)out[i]=bin.charCodeAt(i);return out}
+async function syncCodeWrapId(code){
+ const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode('sync-code:'+normalizeTrialCode(code)));
+ return [...new Uint8Array(digest)].map(b=>b.toString(16).padStart(2,'0')).join('').slice(0,32);}
+async function deriveWrapKey(code,salt){
+ const base=await crypto.subtle.importKey('raw',new TextEncoder().encode(normalizeTrialCode(code)),'PBKDF2',false,['deriveKey']);
+ return crypto.subtle.deriveKey({name:'PBKDF2',salt,iterations:210000,hash:'SHA-256'},
+  base,{name:'AES-GCM',length:256},false,['encrypt','decrypt']);}
+async function wrapDataKey(dekRaw,code){
+ const salt=crypto.getRandomValues(new Uint8Array(16));
+ const iv=crypto.getRandomValues(new Uint8Array(12));
+ const kek=await deriveWrapKey(code,salt);
+ const wrapped=await crypto.subtle.encrypt({name:'AES-GCM',iv},kek,dekRaw);
+ return{salt:b64(salt),iv:b64(iv),wrappedKey:b64(wrapped)};}
+async function unwrapDataKey(wrap,code){
+ const kek=await deriveWrapKey(code,unb64(wrap.salt));
+ return new Uint8Array(await crypto.subtle.decrypt({name:'AES-GCM',iv:unb64(wrap.iv)},kek,unb64(wrap.wrappedKey)));}
+async function encryptSyncState(state,dekRaw,wraps){
+ const iv=crypto.getRandomValues(new Uint8Array(12));
+ const dek=await crypto.subtle.importKey('raw',dekRaw,{name:'AES-GCM'},false,['encrypt']);
+ const plain=new TextEncoder().encode(JSON.stringify({v:1,state:ensureSyncIds(state)}));
+ const cipher=await crypto.subtle.encrypt({name:'AES-GCM',iv},dek,plain);
+ const firstWrap=Object.values(wraps)[0]||{};
+ return{salt:firstWrap.salt||'',iv:b64(iv),ciphertext:b64(cipher),wraps,updatedAt:Date.now()};}
+async function decryptSyncPayload(payload,codes){
+ const wraps=payload.wraps||{};
+ for(const code of codes.filter(Boolean)){
+  const wrapId=await syncCodeWrapId(code);
+  const wrap=wraps[wrapId];if(!wrap)continue;
+  try{
+   const dekRaw=await unwrapDataKey(wrap,code);
+   const dek=await crypto.subtle.importKey('raw',dekRaw,{name:'AES-GCM'},false,['decrypt']);
+   const plain=await crypto.subtle.decrypt({name:'AES-GCM',iv:unb64(payload.iv)},dek,unb64(payload.ciphertext));
+   const parsed=JSON.parse(new TextDecoder().decode(plain));
+   return{state:ensureSyncIds(parsed.state||parsed),dekRaw,usedCode:code};
+  }catch(e){/* try next known code */}
+ }
+ return null;}
+async function syncFetch(path,body){
+ const ctl=new AbortController();const t=setTimeout(()=>ctl.abort(),12000);
+ try{
+  const r=await fetch(AI_ENDPOINT.replace(/\/$/,'')+path,{method:'POST',
+   headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:ctl.signal});
+  clearTimeout(t);return await r.json();
+ }catch(e){clearTimeout(t);return null}}
+function applySyncAccountInfo(d){
+ if(!d)return;
+ if(d.accountId)syncMeta.accountId=d.accountId;
+ if(d.devicesUsed!==undefined)syncMeta.devicesUsed=d.devicesUsed;
+ if(trialState&&(d.accountId||d.codeWrapId||d.devicesUsed!==undefined)){
+  trialState={...trialState,accountId:d.accountId||trialState.accountId,
+   codeWrapId:d.codeWrapId||trialState.codeWrapId,
+   devicesUsed:d.devicesUsed!==undefined?d.devicesUsed:trialState.devicesUsed};
+  saveTrial();}
+ saveSyncMeta();}
+function renderSyncStatus(){
+ const el=$('syncBody');if(!el)return;
+ const last=syncMeta.lastSyncedAt?new Date(syncMeta.lastSyncedAt).toLocaleString('en-PH',{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}):'wala pa';
+ const devices=syncMeta.devicesUsed||(trialState&&trialState.devicesUsed)||0;
+ const label=demoMode?'Demo mode — dili ma-sync ang demo records.'
+  :syncStatus==='syncing'?'Nag-sync…'
+  :syncStatus==='synced'?'Synced ✓'
+  :syncStatus==='offline'?'Offline — ma-sync ra pagbalik sa internet.'
+  :syncStatus==='recovery'?'Naa kay synced records, pero kinahanglan ang daan nga code para ma-unlock dinhi. Ibutang sa ubos.'
+  :syncStatus==='device-limit'?'Naabot na ang 3-device limit. Message sa Page para ma-reset ang devices.'
+  :syncStatus==='unavailable'?'Dili available ang encrypted sync ani nga browser; local records ra usa.'
+  :syncMeta.dirty?'Naa pay wala na-sync nga changes.':'Andam mo-sync.';
+ el.innerHTML='<p class="hint">Ang samang code pwede gamiton sa hangtod <b>3 ka devices</b>. '
+  +'Mo-appear didto ang imong records kay encrypted sync ni — ang server ciphertext ra ang tipigan, dili mabasa ang imong kwarta records.</p>'
+  +'<div class="row"><span>Status</span><b>'+label+'</b></div>'
+  +'<div class="row"><span>Devices</span><b>'+(devices?devices+' / 3':'— / 3')+'</b></div>'
+  +'<div class="row" style="border:0"><span>Last synced</span><b>'+last+'</b></div>'
+  +'<button class="cta" id="syncNowBtn" style="margin-top:12px">↻ Sync now</button>'
+  +(syncStatus==='recovery'?'<div class="inline"><input id="syncOldCode" placeholder="Daan nga trial/Pro code" autocapitalize="characters" spellcheck="false"><button class="addbtn" id="syncRecoverBtn" style="font-size:15px;width:auto;padding:0 18px">Unlock</button></div>':'');
+ const btn=$('syncNowBtn');if(btn)btn.onclick=()=>{buzz();syncNow('manual',true)};
+ const rec=$('syncRecoverBtn');
+ if(rec)rec.onclick=()=>{const old=normalizeTrialCode($('syncOldCode').value);
+  if(old){try{localStorage.setItem('kasya-sync-prev-code',old)}catch(e){}syncNow('recovery',true)}};
+}
+function scheduleSync(){
+ if(demoMode||tourSample)return;
+ syncMeta.dirty=true;saveSyncMeta();
+ if(syncStatus!=='syncing')syncStatus=navigator.onLine?'idle':'offline';
+ renderSyncStatus();
+ clearTimeout(syncTimer);
+ syncTimer=setTimeout(()=>syncNow('save'),1200);}
+async function syncNow(reason,manual){
+ if(demoMode||tourSample){syncStatus=demoMode?'demo':syncStatus;renderSyncStatus();return false}
+ if(!trialState||!trialState.code||!trialStatus(trialState).active)return false;
+ if(!syncCryptoOk()){syncStatus='unavailable';renderSyncStatus();return false}
+ if(!navigator.onLine){syncStatus='offline';syncMeta.dirty=true;saveSyncMeta();renderSyncStatus();return false}
+ if(syncInFlight)return syncInFlight;
+ syncInFlight=(async()=>{
+  syncStatus='syncing';renderSyncStatus();
+  try{
+   for(let attempt=0;attempt<3;attempt++){
+    const pull=await syncFetch('/api/sync/pull',{code:trialState.code,deviceId:deviceId()});
+    if(!pull||!pull.ok){
+     syncStatus=pull&&pull.reason==='device-limit'?'device-limit':'offline';
+     if(pull)applySyncAccountInfo(pull);
+     renderSyncStatus();return false;}
+    applySyncAccountInfo(pull);
+    let dekRaw=null,wraps={},remoteState=null;
+    if(pull.payload){
+     let prevCode='';try{prevCode=localStorage.getItem('kasya-sync-prev-code')||''}catch(e){}
+     const decrypted=await decryptSyncPayload(pull.payload,[trialState.code,prevCode]);
+     if(!decrypted){syncStatus='recovery';renderSyncStatus();return false}
+     remoteState=decrypted.state;dekRaw=decrypted.dekRaw;wraps={...(pull.payload.wraps||{})};
+     S=mergeSyncStates(S,remoteState);
+     await save({sync:false});
+    }else{
+     S=ensureSyncIds(S);
+    }
+    const currentWrapId=await syncCodeWrapId(trialState.code);
+    const needsPush=!pull.payload||syncMeta.dirty||!wraps[currentWrapId]
+     ||JSON.stringify(ensureSyncIds(S))!==JSON.stringify(remoteState);
+    if(!needsPush){
+     syncMeta.version=pull.version;syncMeta.lastSyncedAt=Date.now();syncMeta.dirty=false;
+     saveSyncMeta();syncStatus='synced';renderSyncStatus();render();return true;}
+    if(!dekRaw)dekRaw=crypto.getRandomValues(new Uint8Array(32));
+    if(!wraps[currentWrapId])wraps[currentWrapId]=await wrapDataKey(dekRaw,trialState.code);
+    const payload=await encryptSyncState(S,dekRaw,wraps);
+    const pushed=await syncFetch('/api/sync/push',{code:trialState.code,deviceId:deviceId(),
+     baseVersion:pull.version||0,payload});
+    if(pushed&&pushed.ok){
+     applySyncAccountInfo(pushed);
+     syncMeta.version=pushed.version;syncMeta.lastSyncedAt=Date.now();syncMeta.dirty=false;
+     saveSyncMeta();syncStatus='synced';renderSyncStatus();render();
+     if(manual)toast('Synced ✓');
+     return true;}
+    if(pushed&&pushed.reason==='version-conflict')continue; // pull+merge again
+    syncStatus=pushed&&pushed.reason==='device-limit'?'device-limit':'offline';
+    syncMeta.dirty=true;saveSyncMeta();renderSyncStatus();return false;
+   }
+   syncStatus='offline';renderSyncStatus();return false;
+  }catch(e){
+   syncStatus='offline';syncMeta.dirty=true;saveSyncMeta();renderSyncStatus();return false;
+  }finally{syncInFlight=null}
+ })();
+ return syncInFlight;
+}
 
 /* ===== Trial gate: 7 days, code from the Page bot =====
    Validation order: Worker /api/trial/validate (KV revocation/expiry or
    HMAC-signed code) is authoritative when it answers ok/revoked/expired;
    unknown/unreachable/not-configured falls back to the bootstrap hash
-   list in logic.js so the bot code also works offline. */
+   list in logic.js so the bot code also works offline. Same code =
+   account key on up to 3 devices; records sync encrypted. */
 let trialState=null;
 function deviceId(){let id=null;try{id=localStorage.getItem('kasya-device-id')}catch(e){}
  if(!id){id=(crypto.randomUUID?crypto.randomUUID():'dev-'+Date.now()+'-'+Math.random().toString(36).slice(2));
@@ -458,14 +621,27 @@ async function redeemTrial(rawCode,referralInput){
     {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code,deviceId:deviceId(),referralCode}),signal:ctl.signal});
    clearTimeout(t);
    if(r.ok){const d=await r.json();
-    if(d.ok){trialState=activateTrial(code,Date.now(),d.days||(d.plan==='pro'?PRO_DAYS:TRIAL_DAYS),'worker',d.expiresAt,d.plan==='pro'?'pro':'trial');saveTrial();return{ok:true,plan:trialState.plan}}
+    if(d.ok){
+     const prevCode=prev&&prev.code?prev.code:'';
+     const prevAccount=(prev&&prev.accountId)||syncMeta.accountId||'';
+     if(prevCode&&prevCode!==code)try{localStorage.setItem('kasya-sync-prev-code',prevCode)}catch(e){}
+     if(demoMode||(prevAccount&&d.accountId&&prevAccount!==d.accountId)){
+      // Never merge demo or another account's local records into this account.
+      S={entries:[],bills:[],goals:[],opening:{Cash:0,GCash:0,BPI:0},payday:15,name:'',onboarded:false,syncUpdatedAt:0,scalarUpdatedAt:0,resetAt:0};
+      demoMode=false;try{localStorage.removeItem('kasya-demo')}catch(e){}
+      syncMeta={accountId:d.accountId||'',version:0,lastSyncedAt:0,dirty:false,devicesUsed:d.devicesUsed||0};
+      idb.set('state',JSON.stringify(S));
+     }
+     trialState={...activateTrial(code,Date.now(),d.days||(d.plan==='pro'?PRO_DAYS:TRIAL_DAYS),'worker',d.expiresAt,d.plan==='pro'?'pro':'trial'),
+      accountId:d.accountId||'',codeWrapId:d.codeWrapId||'',devicesUsed:d.devicesUsed||0};
+     saveTrial();applySyncAccountInfo(d);return{ok:true,plan:trialState.plan}}
     if(d.reason==='revoked')return{ok:false,msg:'Dili na valid kana nga code. Message sa Page para sa bag-o.'};
     if(d.reason==='expired')return{ok:false,msg:'Expired na kana nga code. Message sa Page para sa bag-ong code.'};
-    if(d.reason==='bound')return{ok:false,msg:'Nagamit na kana nga code sa laing device/browser, Pare (anti-share). Ablihi ang link sa samang browser diin nimo unang gi-click, o message sa Page “KASYA TRIAL” para sa bag-ong code.'};
+    if(d.reason==='device-limit')return{ok:false,msg:'Naabot na ang 3-device limit ani nga code, Pare. Gamita usa sa imong registered devices, o message sa Page para ma-reset ang devices.'};
     if(d.reason==='kv-not-configured'||d.reason==='unknown'){
      /* Migration: shared bootstrap codes are REVOKED once the Worker
         reports uniqueCodes (KV bound). Before that, bootstrap keeps
-        the gate working; after, only unique device-bound codes pass. */
+        the gate working; after, only unique account codes pass. */
      try{const h=await (await fetch(AI_ENDPOINT.replace(/\/$/,'')+'/health')).json();
       if(h.uniqueCodes)return{ok:false,msg:'Dili na valid ang daan nga shared code. Message sa Page: “KASYA TRIAL” para sa imong unique code.'};}catch(e){}
     }
@@ -501,6 +677,7 @@ async function unlockWithCode(inputEl,errEl,btn){
  $('trialGate').classList.add('hidden');
  const daysLeft=trialStatus(trialState).daysLeft;
  toast(trialState&&trialState.plan==='pro'?'Pro unlocked! '+daysLeft+' ka adlaw ⭐':'Trial unlocked! '+daysLeft+' ka adlaw 🌿');
+ await syncNow('redeem');
  loadRewards();flushSukiQueue();
  if(S.onboarded)enterApp();else showWelcome();
  return true;
@@ -508,8 +685,9 @@ async function unlockWithCode(inputEl,errEl,btn){
 $('trialBtn').onclick=()=>unlockWithCode($('trialCode'),$('trialErr'),$('trialBtn'));
 $('trialCode').addEventListener('keydown',e=>{if(e.key==='Enter')$('trialBtn').click()});
 $('trialBtn2').onclick=()=>unlockWithCode($('trialCode2'),null,$('trialBtn2'));
-function startApp(){
+async function startApp(){
  if(!trialStatus(trialState).active){showTrialGate(!!(trialState&&trialStatus(trialState).expired));return}
+ await syncNow('load');
  if(S.onboarded)enterApp();else showWelcome();
 }
 (async()=>{applyTheme(dark?'dark':'light');await idb.open();const raw=await idb.get('state');if(raw)try{S={...S,...JSON.parse(raw)}}catch(e){}
@@ -519,7 +697,7 @@ function startApp(){
  if(urlCode&&!trialStatus(trialState).active){
   /* Deep link (?code=): auto-fill + auto-redeem on THIS device/browser.
      Keep the code visible in the field and show the exact error if it
-     fails (bound to another device, expired, offline) so the user is
+     fails (device limit, expired, offline) so the user is
      never stuck at a blank gate; strip the URL only after success. */
   showTrialGate(!!(trialState&&trialStatus(trialState).expired));
   $('trialCode').value=urlCode;
@@ -527,6 +705,6 @@ function startApp(){
   if(ok){try{localStorage.removeItem('kasya-pending-code')}catch(e){}history.replaceState(null,'',location.pathname)}
  }else{
   if(urlCode){try{localStorage.removeItem('kasya-pending-code')}catch(e){}history.replaceState(null,'',location.pathname)}
-  startApp();
+  await startApp();
  }
- if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js?v=13',{updateViaCache:'none'})})();
+ if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js?v=14',{updateViaCache:'none'})})();

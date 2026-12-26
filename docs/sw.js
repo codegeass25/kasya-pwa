@@ -1,4 +1,4 @@
-const C='kasya-v13',F=['.','index.html','app.js?v=13','logic.js?v=13','manifest.webmanifest','icons/icon-192.png','icons/icon-512.png','assets/sunrise.webp','assets/night.webp','assets/gcash-qr.png'];
+const C='kasya-v14',F=['.','index.html','app.js?v=14','logic.js?v=14','manifest.webmanifest','icons/icon-192.png','icons/icon-512.png','assets/sunrise.webp','assets/night.webp','assets/gcash-qr.png'];
 addEventListener('install',e=>e.waitUntil(caches.open(C).then(c=>c.addAll(F)).then(()=>skipWaiting())));
 addEventListener('activate',e=>e.waitUntil(caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C).map(k=>caches.delete(k)))).then(()=>clients.claim())));
 /* Network-first for page/code so a fixed gate never stays stuck on a

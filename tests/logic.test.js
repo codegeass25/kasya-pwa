@@ -67,3 +67,43 @@ assert.strictEqual(referralLink('KREF-ABCD2345'),'https://kasya.mdmsportal.uk/?r
 assert.ok(referralShareText('KREF-ABCD2345').includes('?ref=KREF-ABCD2345'));
 assert.strictEqual(activateTrial('KAHOY7-37QJ74',t0).code,'KAHOY7-37QJ74');
 console.log('plano A referral helpers pass');
+
+// Account sync merge: union, scalar LWW, reset tombstone, legacy ids
+const {ensureSyncIds,mergeSyncStates,emptySyncState}=require('../docs/logic.js');
+const legacy={entries:[{title:'Lunch',kind:'expense',amount:150,wallet:'Cash',direction:'out',date:'2026-12-26'},
+ {title:'Lunch',kind:'expense',amount:150,wallet:'Cash',direction:'out',date:'2026-12-26'}],
+ bills:[{name:'Internet',amount:1699,paid:false}],goals:[{name:'Emergency',amount:10000}],
+ opening:{Cash:100,GCash:0,BPI:0},payday:15,name:'A',onboarded:true,syncUpdatedAt:100,scalarUpdatedAt:100};
+const legacyIds1=ensureSyncIds(legacy),legacyIds2=ensureSyncIds(legacy);
+assert.deepStrictEqual(legacyIds1.entries.map(e=>e.id),legacyIds2.entries.map(e=>e.id));
+assert.notStrictEqual(legacyIds1.entries[0].id,legacyIds1.entries[1].id); // identical legacy rows stay distinct
+assert.strictEqual(legacyIds1.bills[0].id,legacyIds2.bills[0].id);
+const phone={entries:[{id:'e1',createdAt:10,updatedAt:10,title:'Sweldo',kind:'income',amount:20000,wallet:'GCash',direction:'in',date:'2026-12-26'}],
+ bills:[{id:'b1',createdAt:10,updatedAt:50,name:'Internet',amount:1699,paid:true}],
+ goals:[{id:'g1',createdAt:10,updatedAt:10,name:'Emergency',amount:10000}],
+ opening:{Cash:500,GCash:20000,BPI:0},payday:15,name:'Phone Name',onboarded:true,
+ syncUpdatedAt:1000,scalarUpdatedAt:1000,resetAt:0};
+const tablet={entries:[{id:'e2',createdAt:20,updatedAt:20,title:'Bugas',kind:'expense',amount:500,wallet:'Cash',direction:'out',date:'2026-12-26'}],
+ bills:[{id:'b1',createdAt:10,updatedAt:40,name:'Internet',amount:1699,paid:false},
+        {id:'b2',createdAt:20,updatedAt:20,name:'Kuryente',amount:1500,paid:false}],
+ goals:[{id:'g2',createdAt:20,updatedAt:20,name:'Motor',amount:30000}],
+ opening:{Cash:0,GCash:0,BPI:0},payday:7,name:'Old Name',onboarded:true,
+ syncUpdatedAt:900,scalarUpdatedAt:900,resetAt:0};
+let merged=mergeSyncStates(phone,tablet);
+assert.deepStrictEqual(merged.entries.map(e=>e.id),['e1','e2']);
+assert.deepStrictEqual(merged.bills.map(b=>b.id),['b1','b2']);
+assert.strictEqual(merged.bills[0].paid,true); // latest bill update wins
+assert.deepStrictEqual(merged.goals.map(g=>g.id),['g1','g2']);
+assert.strictEqual(merged.name,'Phone Name'); // scalar LWW
+assert.strictEqual(merged.opening.GCash,20000);
+// Clear-all tombstone: old records do not resurrect; post-reset record survives
+const cleared=emptySyncState(2000);
+const afterReset={...tablet,entries:[...tablet.entries,
+ {id:'e3',createdAt:3000,updatedAt:3000,title:'Bag-o',kind:'income',amount:100,wallet:'Cash',direction:'in',date:'2026-12-27'}],
+ syncUpdatedAt:3000,scalarUpdatedAt:900};
+merged=mergeSyncStates(cleared,afterReset);
+assert.deepStrictEqual(merged.entries.map(e=>e.id),['e3']);
+assert.deepStrictEqual(merged.bills,[]);
+assert.strictEqual(merged.resetAt,2000);
+assert.strictEqual(merged.onboarded,false); // reset scalar state is newer
+console.log('account sync merge tests pass');

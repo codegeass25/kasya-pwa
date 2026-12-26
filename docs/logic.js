@@ -84,7 +84,7 @@ function parseNote(text){
    if(parseFloat(m[1].replace(/,/g,''))*(m[2]?1000:1)===amt){title=p.slice(0,m.index)+p.slice(m.index+m[0].length);break}
   }
   title=title.replace(/^[\s,;.]+|[\s,;.]+$/g,'').replace(/\s+/g,' ').trim()||kind;
-  return {id:Date.now()+Math.random(),title,kind,category,direction,due,amount:amt,wallet,person,date:new Date().toISOString().slice(0,10)};
+  const ts=Date.now();return {id:'e-'+ts+'-'+Math.random().toString(36).slice(2),createdAt:ts,updatedAt:ts,title,kind,category,direction,due,amount:amt,wallet,person,date:new Date().toISOString().slice(0,10)};
  }).filter(Boolean);
 }
 function balances(entries,opening={Cash:0,GCash:0,BPI:0}){
@@ -110,7 +110,8 @@ function availableToday(entries,opening,bills=[],paydayDay=15,now=new Date()){
    Cloudflare Worker (/api/trial/validate — KV lookup or HMAC-signed
    code). The hash list below is only a bootstrap so the bot's shared
    campaign code works before/without the Worker, and offline.
-   Codes themselves are never stored in the app — only hashes.
+   The raw code is kept only on the user's own device (localStorage)
+   because it is the account key for rewards + encrypted sync.
    Rotate: issue a new code (Worker /api/trial/generate or
    tools/generate-trial-codes.mjs), update the bot reply + this list,
    or revoke the old code in Worker KV (trial:<CODE> {"revoked":true}). */
@@ -141,8 +142,8 @@ function trialStatus(state,now=Date.now()){
  return{active:ms>0,expired:ms<=0,daysLeft:Math.max(0,Math.ceil(ms/864e5)),expiresAt:state.expiresAt};
 }
 function activateTrial(code,now=Date.now(),days=TRIAL_DAYS,source='local',expiresAt,plan='trial'){
- // Raw code is kept locally (this device only) so the app can call the
- // Worker rewards endpoints; the code is device-bound server-side.
+ // Raw code is kept locally (this device only): it is the account key
+ // for rewards + encrypted sync (same code, up to 3 devices).
  return{code:normalizeTrialCode(code),codeHash:trialCodeHash(code),plan,activatedAt:now,
   expiresAt:expiresAt&&expiresAt>now?expiresAt:now+days*864e5,source};
 }
@@ -159,6 +160,78 @@ function referralShareText(ref){const r=normalizeReferralCode(ref);
   +'7-day free trial dinhi: '+referralLink(r)
   +' (referral code '+r+'). Kung mag-Pro ka una nga higayon, +7 days ka.'}
 
+
+/* ===== Account sync merge (pure; used before push / after pull) =====
+   Same code = account on up to 3 devices. Records are encrypted on
+   the client; this merge runs locally on plaintext states only.
+   Entries/bills/goals union by stable id; scalars last-write-wins by
+   scalarUpdatedAt; clear-all writes a resetAt tombstone that filters
+   items created at/before it, so cleared records cannot resurrect
+   from another device, while items created after the reset survive. */
+function syncHash(str){
+ let h1=0xdeadbeef,h2=0x41c6ce57;const s=String(str);
+ for(let i=0;i<s.length;i++){const ch=s.charCodeAt(i);
+  h1=Math.imul(h1^ch,2654435761);h2=Math.imul(h2^ch,1597334677);}
+ h1=Math.imul(h1^(h1>>>16),2246822507)^Math.imul(h2^(h2>>>13),3266489909);
+ h2=Math.imul(h2^(h2>>>16),2246822507)^Math.imul(h1^(h1>>>13),3266489909);
+ return (h2>>>0).toString(16).padStart(8,'0')+(h1>>>0).toString(16).padStart(8,'0');}
+function legacyItemId(kind,item,occurrence){
+ const base=kind==='entry'
+  ?[item.title,item.kind,item.amount,item.wallet,item.person,item.category,item.direction,item.date].join('|')
+  :[item.name,item.amount].join('|');
+ return 'legacy-'+kind+'-'+syncHash(base)+'-'+occurrence;}
+function ensureSyncIds(state){
+ const out={...(state||{})};
+ out.entries=Array.isArray(out.entries)?out.entries:[];
+ out.bills=Array.isArray(out.bills)?out.bills:[];
+ out.goals=Array.isArray(out.goals)?out.goals:[];
+ out.opening=out.opening&&typeof out.opening==='object'?out.opening:{Cash:0,GCash:0,BPI:0};
+ const seen={};
+ const assign=(kind,items)=>items.map(item=>{
+  const it={...item};
+  if(it.id===undefined||it.id===null||it.id===''){
+   const probe=legacyItemId(kind,it,0);
+   const occ=seen[probe]||0;seen[probe]=occ+1;
+   it.id=legacyItemId(kind,it,occ);}
+  it.id=String(it.id);
+  it.createdAt=+it.createdAt||0;
+  it.updatedAt=+it.updatedAt||it.createdAt||0;
+  return it;});
+ out.entries=assign('entry',out.entries);
+ out.bills=assign('bill',out.bills);
+ out.goals=assign('goal',out.goals);
+ out.payday=+out.payday||15;out.name=out.name||'';out.onboarded=!!out.onboarded;
+ out.syncUpdatedAt=+out.syncUpdatedAt||0;
+ out.scalarUpdatedAt=+out.scalarUpdatedAt||out.syncUpdatedAt||0;
+ out.resetAt=+out.resetAt||0;
+ return out;}
+function mergeSyncItems(a,b,resetAt){
+ const byId=new Map();
+ for(const item of [...a,...b]){
+  if(resetAt&&item.createdAt<=resetAt)continue; // cleared by tombstone
+  const prev=byId.get(item.id);
+  if(!prev||item.updatedAt>=prev.updatedAt)byId.set(item.id,item);}
+ return [...byId.values()].sort((x,y)=>
+  (x.createdAt-y.createdAt)||String(x.id).localeCompare(String(y.id)));}
+function mergeSyncStates(local,remote){
+ const a=ensureSyncIds(local),b=ensureSyncIds(remote);
+ const resetAt=Math.max(a.resetAt,b.resetAt);
+ const scalarWinner=b.scalarUpdatedAt>a.scalarUpdatedAt?b:a;
+ return{
+  entries:mergeSyncItems(a.entries,b.entries,resetAt),
+  bills:mergeSyncItems(a.bills,b.bills,resetAt),
+  goals:mergeSyncItems(a.goals,b.goals,resetAt),
+  opening:{...scalarWinner.opening},
+  payday:scalarWinner.payday,name:scalarWinner.name,
+  onboarded:scalarWinner.onboarded,
+  syncUpdatedAt:Math.max(a.syncUpdatedAt,b.syncUpdatedAt,resetAt),
+  scalarUpdatedAt:scalarWinner.scalarUpdatedAt,
+  resetAt};}
+function emptySyncState(now=Date.now()){
+ return{entries:[],bills:[],goals:[],opening:{Cash:0,GCash:0,BPI:0},
+  payday:15,name:'',onboarded:false,syncUpdatedAt:now,
+  scalarUpdatedAt:now,resetAt:now};}
+
 /* ===== Guided tour (Bisaya, note-only) =====
    Coach-mark steps shown after onboarding. The user only writes a note;
    KASYA AI sorts Cash In/Out, category and wallet. */
@@ -174,7 +247,7 @@ const TOUR_STEPS=[
  {target:'walletsCard',tab:'home',icon:'👛',title:'Imong wallets',
   body:'Dinhi makita ang nahabilin sa Cash, GCash ug BPI. Si AI na mo-deduct o mo-dugang base sa imong note.'},
  {target:'trialCard',tab:'settings',icon:'⭐',title:'Trial ug Pro',
-  body:'7 ka adlaw libre ang trial. Human ana, KASYA Pro ₱49/month ra via GCash QR dinhi sa Settings — message lang sa Page para sa imong code. Human na, Pare! Isulat na ang una mong note. 🌿'}
+  body:'7 ka adlaw libre ang trial. Ang samang code pwede gamiton sa hangtod 3 ka devices ug mo-sync ang records. Human ana, KASYA Pro ₱49/month ra via GCash QR dinhi sa Settings. Human na, Pare! Isulat na ang una mong note. 🌿'}
 ];
 
-if(typeof module!=='undefined')module.exports={parseNote,splitNote,balances,availableToday,parseAmount,TRIAL_DAYS,PRO_DAYS,normalizeTrialCode,trialCodeHash,isBootstrapTrialCode,isBootstrapProCode,trialStatus,activateTrial,normalizeReferralCode,referralLink,referralShareText,TOUR_STEPS};
+if(typeof module!=='undefined')module.exports={parseNote,splitNote,balances,availableToday,parseAmount,TRIAL_DAYS,PRO_DAYS,normalizeTrialCode,trialCodeHash,isBootstrapTrialCode,isBootstrapProCode,trialStatus,activateTrial,normalizeReferralCode,referralLink,referralShareText,ensureSyncIds,mergeSyncStates,emptySyncState,TOUR_STEPS};
