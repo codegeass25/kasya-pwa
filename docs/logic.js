@@ -1,8 +1,59 @@
 // KASYA parser: Tagalog/Bisaya/English money notes
 const WALLETS=['GCash','Cash','BPI','Maya','Bank'];
-function parseAmount(s){const m=s.replace(/,/g,'').match(/(?:₱|php|p)?\s*(\d+(?:\.\d+)?)\s*(k)?/i);if(!m)return null;let v=parseFloat(m[1]);if(m[2])v*=1000;return v}
+function parseAmount(s){
+ const src=String(s||'');
+ const re=/(?:₱|php\s*)?(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)\s*(k)?\b/gi;
+ for(const m of src.matchAll(re)){
+  const v=parseFloat(m[1].replace(/,/g,''))*(m[2]?1000:1);
+  const before=src.slice(Math.max(0,m.index-18),m.index).toLowerCase();
+  const after=src.slice(m.index+m[0].length,m.index+m[0].length+16).toLowerCase();
+  if(!m[2]&&v<=31&&/(due(?:\s+sa)?|ika-?|petsa(?:ng)?|on\s+the)\s*$/.test(before))continue;
+  if(v<=20&&/^\s*(ka|pcs?|pieces?|x\b|kilo|kg\b)/.test(after))continue;
+  if(v>0)return v;
+ }
+ return null;
+}
+// Split a flowing note into one segment per amount — commas are NOT required.
+// "nakadawat kog sweldo 20000 GCash nipalit kog bugas 500 ug nagpautang ko kang Pare 1000"
+// -> 3 segments. Trailing wallet/person/due after an amount stays with that entry.
+function splitNote(text){
+ const src=String(text||'');
+ const re=/(?:₱|php\s*)?(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)\s*(k)?\b/gi;
+ const ms=[...src.matchAll(re)].filter(m=>{
+  const val=parseFloat(m[1].replace(/,/g,''))*(m[2]?1000:1);
+  const before=src.slice(Math.max(0,m.index-18),m.index).toLowerCase();
+  const after=src.slice(m.index+m[0].length,m.index+m[0].length+16).toLowerCase();
+  if(!m[2]&&val<=31&&/(due(?:\s+sa)?|ika-?|petsa(?:ng)?|on\s+the)\s*$/.test(before))return false; // due day, not money
+  if(val<=20&&/^\s*(ka|pcs?|pieces?|x\b|kilo|kg\b)/.test(after))return false; // count, e.g. "2 ka bugas 500"
+  return val>0;
+ });
+ const parts=[];let start=0;
+ ms.forEach((m,i)=>{
+  let end=m.index+m[0].length;
+  const limit=i+1<ms.length?ms[i+1].index:src.length;
+  // amount-first note ("500 lunch ..."): take the following words as its label
+  if(!/[a-z]/i.test(src.slice(start,m.index))){
+   const t=src.slice(end,limit).match(/^\s*[a-z]+(?:\s+(?!ug\b|at\b|and\b)[a-z]+)*/i);
+   if(t)end+=t[0].length;
+  }
+  // trailing descriptors belong to this entry: wallet, person, due day, "pesos"
+  for(;;){
+   const rest=src.slice(end,limit);
+   const t=rest.match(/^\s*(?:pesos?|php)\b/i)
+    ||rest.match(/^\s*(?:(?:sa|via|through|using|gamit(?:\s+ang)?)\s+)?(?:gcash|cash|bpi|maya|bank)\b/i)
+    ||rest.match(/^\s*(?:kang|kay|para\s+kang|para\s+kay)\s+[A-Z][a-z]+/)
+    ||rest.match(/^\s*(?:due(?:\s+sa)?|ika-?)\s*\d{1,2}\b/i);
+   if(!t)break;end+=t[0].length;
+  }
+  const seg=src.slice(start,end).replace(/^[\s,;.\n]+|[\s,;.\n]+$/g,'')
+   .replace(/^(?:ug|at|and)\s+/i,'').replace(/\s+(?:ug|at|and)$/i,'').trim();
+  if(seg)parts.push(seg);
+  start=end;
+ });
+ return parts;
+}
 function parseNote(text){
- const parts=text.split(/[,;\n]| at | ug | and /i).map(x=>x.trim()).filter(Boolean);
+ const parts=splitNote(text);
  return parts.map(p=>{
   const low=p.toLowerCase(); const amt=parseAmount(p); if(!amt)return null;
   let kind='expense';
@@ -27,7 +78,11 @@ function parseNote(text){
   const direction=['income','borrow','collect'].includes(kind)?'in':'out';
   const due=(low.match(/due\s*(?:sa\s*)?(\d{1,2})/)||low.match(/(?:ika-?|on\s+the\s+)(\d{1,2})/)||[])[1]||'';
   const person=(p.match(/kang\s+([A-Z][a-z]+)/)||p.match(/kay\s+([A-Z][a-z]+)/)||[])[1]||'';
-  const title=p.replace(/(?:₱|php)?\s*\d[\d,]*(?:\.\d+)?k?/i,'').trim()||kind;
+  let title=p;
+  for(const m of p.matchAll(/(?:₱|php\s*)?(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)\s*(k)?\b/gi)){
+   if(parseFloat(m[1].replace(/,/g,''))*(m[2]?1000:1)===amt){title=p.slice(0,m.index)+p.slice(m.index+m[0].length);break}
+  }
+  title=title.replace(/^[\s,;.]+|[\s,;.]+$/g,'').replace(/\s+/g,' ').trim()||kind;
   return {id:Date.now()+Math.random(),title,kind,category,direction,due,amount:amt,wallet,person,date:new Date().toISOString().slice(0,10)};
  }).filter(Boolean);
 }
@@ -48,4 +103,4 @@ function availableToday(entries,opening,bills=[],paydayDay=15,now=new Date()){
  const days=Math.max(1,Math.ceil((next-now)/864e5));
  return {total,reserved,days,perDay:Math.max(0,Math.floor((total-reserved)/days))};
 }
-if(typeof module!=='undefined')module.exports={parseNote,balances,availableToday,parseAmount};
+if(typeof module!=='undefined')module.exports={parseNote,splitNote,balances,availableToday,parseAmount};
