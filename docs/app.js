@@ -1,43 +1,219 @@
 const $=id=>document.getElementById(id);
+const dark=matchMedia('(prefers-color-scheme:dark)').matches;
+const reduced=matchMedia('(prefers-reduced-motion:reduce)').matches;
+if(dark){$('welcomeBg').src='assets/night.webp';$('heroImg').src='assets/night.webp'}
 let db;const idb={open:()=>new Promise(r=>{const q=indexedDB.open('kasya',1);q.onupgradeneeded=()=>q.result.createObjectStore('kv');q.onsuccess=()=>{db=q.result;r()};q.onerror=()=>r()}),
 get:k=>new Promise(r=>{if(!db)return r(localStorage.getItem(k));const q=db.transaction('kv').objectStore('kv').get(k);q.onsuccess=()=>r(q.result);q.onerror=()=>r(null)}),
 set:(k,v)=>{localStorage.setItem(k,v);if(db)db.transaction('kv','readwrite').objectStore('kv').put(v,k)}};
-let S={entries:[],bills:[],goals:[],opening:{Cash:0,GCash:0,BPI:0},payday:15,name:''};
+let S={entries:[],bills:[],goals:[],opening:{Cash:0,GCash:0,BPI:0},payday:15,name:'',onboarded:false};
 let pending=[];
 const buzz=()=>{try{navigator.vibrate&&navigator.vibrate(12)}catch(e){}};
-const toast=m=>{const el=$('toast');if(el){el.textContent=m;el.classList.add('show');setTimeout(()=>el.classList.remove('show'),2200)}buzz()};
-const empty=(ic,m)=>`<div class="empty"><b>${ic}</b>${m}</div>`;
+const toast=m=>{const el=$('toast');el.textContent=m;el.classList.add('show');setTimeout(()=>el.classList.remove('show'),2300);buzz()};
 const peso=n=>'₱'+Math.round(n).toLocaleString('en-PH');
+const leafSVG='<svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round"><path d="M5 19C5 10 12 4 20 4c0 8-5 15-13 15M5 19c3-6 7-9 11-11"/></svg>';
+const empty=m=>`<div class="empty">${leafSVG}<br>${m}</div>`;
 async function save(){idb.set('state',JSON.stringify(S));render()}
 function render(){
  const a=availableToday(S.entries,S.opening,S.bills,S.payday);
  $('avail').textContent=peso(a.perDay);
- $('availInfo').textContent=`Total ${peso(a.total)} · Bills reserved ${peso(a.reserved)} · ${a.days} days to payday`;
+ $('availInfo').textContent=`${a.days} days to payday`;
+ $('greet').textContent=S.name?('Kumusta, '+S.name+'!'):'Kumusta, Pare!';
  const b=balances(S.entries,S.opening);
- $('wallets').innerHTML=Object.entries(b).map(([k,v])=>`<div class="row"><span>${k}</span><b>${peso(v)}</b></div>`).join('');
- $('bills').innerHTML=S.bills.map((x,i)=>`<div class="row"><span>${x.name}</span><span>${peso(x.amount)} <button style="width:auto;padding:6px" onclick="payBill(${i})">${x.paid?'✓ Paid':'Pay'}</button></span></div>`).join('')||empty('🧾','Wala pang bill.<br>Mag-add sa ubos.');
- $('goals').innerHTML=S.goals.map(g=>{const saved=S.entries.filter(e=>e.kind==='save').reduce((s,e)=>s+e.amount,0);const pct=Math.min(100,saved/g.amount*100);return `<div>${g.name} <b>${peso(saved)}</b> / ${peso(g.amount)}<div class="barwrap"><div class="bar" style="width:${pct}%"></div></div></div>`}).join('')||empty('🎯','Wala pang goal.<br>Simulan ang ipon.');
+ const dots={Cash:'#0a7a3e',GCash:'#1b7fd4',BPI:'#c0272d',Maya:'#6c3fd4',Bank:'#f5a623'};
+ $('wallets').innerHTML=Object.entries(b).map(([k,v])=>`<div class="wallet"><div class="dot" style="background:${dots[k]||'#0a7a3e'}"></div><div class="n">${k}</div><div class="v">${peso(v)}</div></div>`).join('');
+ $('bills').innerHTML=S.bills.map((x,i)=>`<div class="row"><span>${x.name}</span><span><b>${peso(x.amount)}</b> <button class="paybtn" onclick="payBill(${i})">${x.paid?'✓ Paid':'Bayari'}</button></span></div>`).join('')||empty('Wala pa’y bill.<br>Mag-add sa ubos.');
+ $('goals').innerHTML=S.goals.map(g=>{const saved=S.entries.filter(e=>e.kind==='save').reduce((s,e)=>s+e.amount,0);const pct=Math.min(100,g.amount?saved/g.amount*100:0);return `<div class="row" style="border:0;padding-bottom:0"><span>${g.name}</span><b>${peso(saved)} / ${peso(g.amount)}</b></div><div class="barwrap"><div class="bar" style="width:${pct}%"></div></div>`}).join('')||empty('Wala pa’y goal.<br>Sugdi ang ipon, bisag gamay.');
  const debts=S.entries.filter(e=>['lend','borrow'].includes(e.kind));
- $('debts').innerHTML=debts.map(e=>`<div class="row"><span>${e.kind==='lend'?'Pinautang':'Inutang'} ${e.person||''}</span><b>${peso(e.amount)}</b></div>`).join('')||empty('🎉','Walang utang.<br>Maayo kaayo, Pare!');
- $('records').innerHTML=[...S.entries].reverse().slice(0,30).map(e=>`<div class="row"><span>${e.title} <span class="pill">${e.kind}</span></span><b>${peso(e.amount)}</b></div>`).join('')||empty('📋','Wala pang records.<br>Isulat ang una mong money note.');
+ $('debts').innerHTML=debts.map(e=>`<div class="row"><span>${e.kind==='lend'?'Pinautang':'Inutang'}${e.person?' kang '+e.person:''}</span><b>${peso(e.amount)}</b></div>`).join('')||empty('Walang utang.<br>Maayo kaayo, Pare!');
+ $('records').innerHTML=[...S.entries].reverse().slice(0,30).map(e=>`<div class="row"><span>${e.title} <span class="pill">${e.kind}</span></span><b>${peso(e.amount)}</b></div>`).join('')||empty('Wala pa’y records.<br>Isulat ang una mong money note.');
  const spend=S.entries.filter(e=>e.kind==='expense').reduce((s,e)=>s+e.amount,0);
  const inc=S.entries.filter(e=>e.kind==='income').reduce((s,e)=>s+e.amount,0);
- $('insights').innerHTML=`<div class="row"><span>Income</span><b>${peso(inc)}</b></div><div class="row"><span>Spending</span><b>${peso(spend)}</b></div><div class="row"><span>Records</span><b>${S.entries.length}</b></div><p>${spend>inc&&inc?'⚠️ Mas malaki gastos kaysa kita.':'✅ Ayos ang takbo, Pare!'}</p>`;
+ $('insights').innerHTML=`<div class="row"><span>Kita / Income</span><b>${peso(inc)}</b></div><div class="row"><span>Gastos / Spending</span><b>${peso(spend)}</b></div><div class="row"><span>Records</span><b>${S.entries.length}</b></div><p class="hint" style="margin:14px 0 0">${spend>inc&&inc?'Mas dako ang gastos kaysa kita karon. Hinay-hinay lang, Pare.':'Ayos ang dagan sa imong Kahoy, Pare!'}</p>`;
 }
 window.payBill=i=>{S.bills[i].paid=!S.bills[i].paid;save()};
 document.querySelectorAll('nav button').forEach(btn=>btn.onclick=()=>{buzz();document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active',b===btn));['home','money','insights','settings'].forEach(t=>$('tab-'+t).classList.toggle('hidden',t!==btn.dataset.tab));scrollTo({top:0,behavior:'smooth'})});
-$('parseBtn').onclick=()=>{pending=parseNote($('note').value);
- $('review').innerHTML=pending.length?pending.map(e=>`<div class="row"><span>${e.title} <span class="pill">${e.kind} · ${e.wallet}${e.person?' · '+e.person:''}</span></span><b>${peso(e.amount)}</b></div>`).join(''):'Walang naintindihan. Subukan: "Lunch 150"';
+document.querySelectorAll('.examples button').forEach(b=>b.onclick=()=>{$('note').value=b.dataset.ex;$('parseBtn').click()});
+const AI_ENDPOINT=localStorage.getItem('kasya-ai-endpoint')||'';
+async function organizeNote(note){
+ if(AI_ENDPOINT){try{
+  const ctl=new AbortController();setTimeout(()=>ctl.abort(),7000);
+  const r=await fetch(AI_ENDPOINT.replace(/\/$/,'')+'/api/organize',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({note}),signal:ctl.signal});
+  const d=await r.json();
+  if(d.entries&&d.entries.length)return{entries:d.entries.map(e=>({...e,id:Date.now()+Math.random(),date:new Date().toISOString().slice(0,10)})),ai:true};
+ }catch(e){}}
+ return{entries:parseNote(note),ai:false};
+}
+$('parseBtn').onclick=async()=>{$('parseBtn').textContent='KASYA AI nag-organize…';
+ const res=await organizeNote($('note').value);pending=res.entries;
+ $('parseBtn').textContent='Ayusin ni KASYA AI →';
+ if(pending.length)toast(res.ai?'KASYA AI ✓':'Offline parser (walay AI endpoint)');
+ $('review').innerHTML=pending.length?pending.map(e=>`<div class="row"><span>${e.title} <span class="pill">${e.kind} · ${e.wallet}${e.person?' · '+e.person:''}</span></span><b>${peso(e.amount)}</b></div>`).join(''):'<p class="hint" style="margin-top:12px">Wala masabti. Sulayi: “Lunch 150”</p>';
  $('saveBtn').classList.toggle('hidden',!pending.length)};
-$('saveBtn').onclick=()=>{S.entries.push(...pending);pending=[];$('note').value='';$('review').innerHTML='';toast('✓ Saved!');$('saveBtn').classList.add('hidden');save()};
-$('addBill').onclick=()=>{if($('billAmt').value){S.bills.push({name:$('billName').value||'Bill',amount:+$('billAmt').value,paid:false});save()}};
-$('addGoal').onclick=()=>{if($('goalAmt').value){S.goals.push({name:$('goalName').value||'Goal',amount:+$('goalAmt').value});save()}};
-$('saveSetup').onclick=()=>{S.name=$('name').value;S.payday=+$('payday').value||15;S.opening={Cash:+$('openCash').value||0,GCash:+$('openGCash').value||0,BPI:+$('openBPI').value||0};save();toast('Saved ✓')};
-$('demoBtn').onclick=()=>{S={entries:parseNote('Lunch 150'),bills:[{name:'Internet',amount:1699,paid:false}],goals:[{name:'Emergency',amount:10000}],opening:{Cash:4549,GCash:1250,BPI:8000},payday:15,name:'Angel'};save()};
-$('proBtn').onclick=()=>$('proMsg').textContent='Salamat! Mag-message sa What If Pinoy Stories Page: "KASYA Pro" para sa GCash instructions.';
-$('exportBtn').onclick=()=>{const csv='date,title,kind,amount,wallet\n'+S.entries.map(e=>[e.date,e.title,e.kind,e.amount,e.wallet].join(',')).join('\n');const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));a.download='kasya.csv';a.click()};
-$('clearBtn').onclick=()=>{if(confirm('Burahin lahat?')){S={entries:[],bills:[],goals:[],opening:{Cash:0,GCash:0,BPI:0},payday:15,name:''};save()}};
+$('saveBtn').onclick=()=>{S.entries.push(...pending);pending=[];$('note').value='';$('review').innerHTML='';$('saveBtn').classList.add('hidden');save();toast('Na-save! Mitubo ang Kahoy 🌿')};
+$('addBill').onclick=()=>{if($('billAmt').value){S.bills.push({name:$('billName').value||'Bill',amount:+$('billAmt').value,paid:false});$('billName').value=$('billAmt').value='';save()}};
+$('addGoal').onclick=()=>{if($('goalAmt').value){S.goals.push({name:$('goalName').value||'Goal',amount:+$('goalAmt').value});$('goalName').value=$('goalAmt').value='';save()}};
+$('saveSetup').onclick=()=>{S.name=$('name').value;S.payday=+$('payday').value||15;S.opening={Cash:+$('openCash').value||0,GCash:+$('openGCash').value||0,BPI:+$('openBPI').value||0};save();toast('Na-save ang setup ✓')};
+function demo(){S={entries:parseNote('Lunch 150'),bills:[{name:'Internet',amount:1699,paid:false}],goals:[{name:'Emergency fund',amount:10000}],opening:{Cash:4549,GCash:1250,BPI:8000},payday:15,name:'Angel',onboarded:true};enterApp();save();toast('Demo mode: Angel')}
+$('demoBtn').onclick=demo;$('setupDemo').onclick=demo;
+$('replayBtn').onclick=()=>{showWelcome()};
+$('proBtn').onclick=()=>$('proMsg').textContent='Salamat! Mag-message sa What If Pinoy Stories Page: “KASYA Pro” para sa GCash instructions.';
+$('exportBtn').onclick=()=>{const csv='date,title,kind,amount,wallet\n'+S.entries.map(e=>[e.date,'"'+String(e.title).replace(/"/g,'""')+'"',e.kind,e.amount,e.wallet].join(',')).join('\n');const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));a.download='kasya.csv';a.click()};
+$('clearBtn').onclick=()=>{if(confirm('Burahin tanan data?')){S={entries:[],bills:[],goals:[],opening:{Cash:0,GCash:0,BPI:0},payday:15,name:'',onboarded:false};save();showWelcome()}};
 let deferred;addEventListener('beforeinstallprompt',e=>{e.preventDefault();deferred=e});
 $('installBtn').onclick=()=>deferred?deferred.prompt():toast('Browser menu → Add to Home Screen');
-(async()=>{await idb.open();const raw=await idb.get('state');if(raw)try{S=JSON.parse(raw)}catch(e){}render();
-if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js')})();
+
+/* ===== Breeze: drifting leaves, coin glows, fireflies (port of iOS Breeze) ===== */
+let breezeRAF;
+function startBreeze(){
+ const c=$('breeze'),x=c.getContext('2d');let W,H;
+ const size=()=>{W=c.width=c.offsetWidth*devicePixelRatio;H=c.height=c.offsetHeight*devicePixelRatio};size();
+ const leaves=Array.from({length:9},(_,i)=>({p:i/9,s:.7+Math.random()*.7}));
+ const flies=Array.from({length:dark?42:20},(_,i)=>({x:Math.random(),y:.35+Math.random()*.6,ph:i*1.7}));
+ function frame(ts){
+  const t=ts/1000;x.clearRect(0,0,W,H);
+  // coin glows over the Kahoy's ₱ coins
+  [[.40,.665],[.63,.575],[.85,.665]].forEach(([cx,cy],i)=>{
+   const r=W*.11*(1+.14*Math.sin(t*1.9+i*2.2)),g=x.createRadialGradient(cx*W,cy*H,0,cx*W,cy*H,r);
+   g.addColorStop(0,'rgba(255,205,60,.34)');g.addColorStop(1,'rgba(255,205,60,0)');
+   x.fillStyle=g;x.beginPath();x.arc(cx*W,cy*H,r,0,7);x.fill()});
+  // fireflies / pollen
+  flies.forEach(f=>{const a=.35+.55*Math.abs(Math.sin(t*1.4+f.ph));
+   x.fillStyle=`rgba(255,220,90,${a})`;x.beginPath();
+   x.arc((f.x+.02*Math.sin(t*.6+f.ph))*W,(f.y+.015*Math.cos(t*.5+f.ph))*H,2.1*devicePixelRatio,0,7);x.fill()});
+  // drifting leaves
+  leaves.forEach((L,i)=>{const f=(t/11+L.p)%1,lx=(.92-.95*f)*W,ly=(.30+.42*f+.05*Math.sin(t*.7+i))*H;
+   x.save();x.translate(lx,ly);x.rotate(-.5+.45*Math.cos(t*1.2+i));x.scale(L.s*devicePixelRatio,L.s*devicePixelRatio);
+   x.globalAlpha=Math.sin(Math.PI*f)*.9;
+   const g=x.createLinearGradient(-9,0,9,2);g.addColorStop(0,'#046131');g.addColorStop(1,'#c9d62e');
+   x.fillStyle=g;x.beginPath();x.moveTo(-9,0);x.quadraticCurveTo(0,-6,9,0);x.quadraticCurveTo(0,5,-9,0);x.fill();x.restore()});
+  breezeRAF=requestAnimationFrame(frame);
+ }
+ if(!reduced)breezeRAF=requestAnimationFrame(frame);
+}
+function burst(x0,y0){
+ const c=$('breeze'),x=c.getContext('2d'),W=c.width,H=c.height;
+ const ps=Array.from({length:26},(_,i)=>({a:i/26*Math.PI*2,d:0}));
+ const t0=performance.now();
+ (function anim(ts){const k=Math.min(1,(ts-t0)/560);x.clearRect(0,0,W,H);
+  ps.forEach(p=>{const d=k*W*.42;x.globalAlpha=1-k;x.fillStyle='#ffd23e';x.beginPath();
+   x.arc(x0*devicePixelRatio+Math.cos(p.a)*d,y0*devicePixelRatio+Math.sin(p.a)*d-k*H*.12,4*devicePixelRatio,0,7);x.fill()});
+  if(k<1)requestAnimationFrame(anim)})(t0);
+}
+
+/* ===== Growing Kahoy canvas (port of iOS GrowingTree stages) ===== */
+let treeRAF,treeStage=1;
+function drawTree(stage){
+ cancelAnimationFrame(treeRAF);
+ const c=$('treeCanvas'),x=c.getContext('2d');
+ const W=c.width=c.offsetWidth*devicePixelRatio,H=c.height=c.offsetHeight*devicePixelRatio;
+ const t0=performance.now();
+ function frame(ts){
+  const t=reduced?0:(ts-t0)/1000,grow=reduced?1:Math.min(1,(ts-t0)/900),ease=1-Math.pow(1-grow,3);
+  x.clearRect(0,0,W,H);
+  const sky=x.createLinearGradient(0,0,0,H);
+  if(dark){sky.addColorStop(0,'#04262b');sky.addColorStop(1,'#046131')}
+  else{sky.addColorStop(0,'rgba(153,224,135,.35)');sky.addColorStop(.6,'#fff0ba');sky.addColorStop(1,'#99e087')}
+  x.fillStyle=sky;x.fillRect(0,0,W,H);
+  // sun / moon glow
+  const sx=W*.80,sy=H*.30;
+  for(let i=9;i>0;i--){x.fillStyle='rgba(255,215,60,.07)';x.beginPath();x.arc(sx,sy,i*W*.016,0,7);x.fill()}
+  x.fillStyle=dark?'#ffe27a':'rgba(255,255,255,.9)';x.beginPath();x.arc(sx,sy,W*.045,0,7);x.fill();
+  // ridges
+  for(let layer=0;layer<5;layer++){x.beginPath();x.moveTo(0,H);
+   for(let i=0;i<=60;i++){const px=i/60;x.lineTo(W*px,H*(.55+layer*.085+Math.sin(px*7+layer*2)*.045+Math.cos(px*16+layer)*.02))}
+   x.lineTo(W,H);x.fillStyle=dark?`rgba(0,0,0,${.16+layer*.1})`:`rgba(4,97,49,${.13+layer*.09})`;x.fill()}
+  // grass
+  const bx=W*.50,by=H*.93;
+  x.lineWidth=1.4*devicePixelRatio;
+  for(let i=0;i<120;i++){const gx=i/120*W,gy=by-Math.abs(bx-gx)*.06+Math.cos(i*5)*3*devicePixelRatio;
+   x.strokeStyle=i%4?'rgba(120,220,110,.55)':'rgba(255,220,80,.6)';x.beginPath();x.moveTo(gx,gy);
+   x.lineTo(gx+(5+Math.sin(t+i/9)*4)*devicePixelRatio,gy-Math.abs(Math.sin(i))*13*devicePixelRatio);x.stroke()}
+  // the Kahoy
+  const unit=Math.min(W*.85,H*1.35),scale=unit*(.30+.13*stage)*ease,sway=Math.sin(t*1.5)*.016;
+  const P=(a,b)=>[bx+(a+sway*b)*scale,by-b*scale];
+  const branches=Math.min(stage+2,7);
+  for(let i=0;i<branches;i++){
+   const a=Math.cos(i*2.4)*.34,b=.56+Math.sin(i*2.4)*.17;
+   x.strokeStyle='#4a3017';x.lineCap='round';x.lineWidth=Math.max(2,scale*.034);
+   x.beginPath();let p=P(0,0);x.moveTo(p[0],p[1]);
+   const c1=P(-.16,.34),c2=P(.26,.28),e=P(a,b);x.bezierCurveTo(c1[0],c1[1],c2[0],c2[1],e[0],e[1]);x.stroke();
+   const leaves=stage===1?16:34;
+   for(let n=0;n<leaves;n++){
+    const lp=P(a+Math.cos(n*17)*.16,b+Math.sin(n*9)*.095+n*.002),r=scale*.058;
+    x.save();x.translate(lp[0],lp[1]);x.rotate(Math.cos(n)+Math.sin(t*2+i+n)*.15);
+    x.fillStyle=`hsl(${118-n*1.2} 72% ${26+n*1.1}%)`;
+    x.beginPath();x.ellipse(0,0,r,r/2,0,0,7);x.fill();x.restore()}
+   if(stage>=4&&i%2===0){const cp=P(a,b-.11);
+    x.fillStyle='rgba(255,190,40,.28)';x.beginPath();x.arc(cp[0],cp[1],scale*.07,0,7);x.fill();
+    x.fillStyle='#f5a623';x.beginPath();x.arc(cp[0],cp[1],scale*.05,0,7);x.fill();
+    x.fillStyle='#ffd23e';x.beginPath();x.arc(cp[0],cp[1],scale*.042,0,7);x.fill();
+    x.fillStyle='#7a4a00';x.font=`800 ${scale*.055}px ui-rounded,system-ui`;x.textAlign='center';x.textBaseline='middle';
+    x.fillText('₱',cp[0],cp[1]+1)}
+  }
+  // rising sparkles
+  for(let i=1;i<=(stage>=4?40:16);i++){
+   const yy=by-unit*((i*.37+t*.05)%0.85);
+   x.fillStyle=`rgba(255,220,90,${.45+.4*Math.sin(i+t)})`;x.beginPath();
+   x.arc(bx+Math.sin(i*9+t*.24)*unit*.55,yy,1.9*devicePixelRatio,0,7);x.fill()}
+  if(!reduced)treeRAF=requestAnimationFrame(frame);
+ }
+ treeRAF=requestAnimationFrame(frame);
+}
+
+/* ===== Onboarding flow ===== */
+const draft={name:'',currency:'PHP',payday:15,Cash:'',GCash:'',BPI:''};
+let step=0;
+const steps=[
+ ()=>`<div class="step"><h2>What should<br>we call you?</h2><p></p>
+   <div class="field"><input id="dName" placeholder="Preferred name" value="${draft.name}" autocomplete="given-name"></div></div>`,
+ ()=>`<div class="step"><h2>Currency</h2><p>Choose your main currency.</p>
+   ${[['Philippine Peso','PHP','₱','🇵🇭'],['US Dollar','USD','$','🇺🇸'],['Euro','EUR','€','🇪🇺']].map(([n,c,sym,f])=>`<button class="optrow ${draft.currency===c?'on':''}" data-cur="${c}"><span class="flag">${f}</span><span class="grow"><b>${n}</b><small>${c} ${sym}</small></span><span class="check">${draft.currency===c?'✓':''}</span></button>`).join('')}</div>`,
+ ()=>`<div class="step"><h2>When is payday?</h2><p>Pick how often you get paid.</p>
+   ${[['Twice a month',15],['Weekly',7],['Irregular',0]].map(([n,d])=>`<button class="optrow ${draft.payday===d?'on':''}" data-pay="${d}"><span class="cal">▦</span><span class="grow"><b>${n}</b>${d===15?'<small>15th &amp; last day</small>':''}</span><span class="check">${draft.payday===d?'✓':''}</span></button>`).join('')}</div>`,
+ ()=>`<div class="step"><h2>Starting balances</h2><p>Add what you have now.</p>
+   ${['Cash','GCash','BPI'].map(w=>`<div class="field"><label>${w} ₱</label><input id="d${w}" type="number" inputmode="numeric" placeholder="0" value="${draft[w]}"></div>`).join('')}</div>`
+];
+function showStep(back){
+ $('setupBody').innerHTML=steps[step]();
+ if(back)$('setupBody').firstElementChild.classList.add('back');
+ [...$('dots').children].forEach((d,i)=>d.classList.toggle('on',i===step));
+ $('setupBack').classList.toggle('hidden',step===0);
+ $('setupNext').textContent=step===3?'Start using KASYA':'Continue →';
+ drawTree(step+1);
+ document.querySelectorAll('[data-cur]').forEach(b=>b.onclick=()=>{draft.currency=b.dataset.cur;showStep()});
+ document.querySelectorAll('[data-pay]').forEach(b=>b.onclick=()=>{draft.payday=+b.dataset.pay;showStep()});
+ const n=$('dName');if(n)n.focus({preventScroll:true});
+}
+function collect(){
+ if(step===0)draft.name=$('dName').value.trim();
+ if(step===3)['Cash','GCash','BPI'].forEach(w=>draft[w]=$('d'+w).value);
+}
+$('setupNext').onclick=()=>{buzz();collect();
+ if(step<3){step++;showStep();return}
+ S.name=draft.name;S.payday=draft.payday;
+ S.opening={Cash:+draft.Cash||0,GCash:+draft.GCash||0,BPI:+draft.BPI||0};
+ S.onboarded=true;enterApp();save();
+ toast('Welcome to KASYA 🌱')};
+$('setupBack').onclick=()=>{collect();if(step>0){step--;showStep(true)}};
+function showWelcome(){
+ $('app').classList.add('hidden');$('tabbar').classList.add('hidden');$('setup').classList.add('hidden');
+ const w=$('welcome');w.classList.remove('hidden','leaving');startBreeze();
+}
+$('welcome').addEventListener('click',e=>{
+ buzz();cancelAnimationFrame(breezeRAF);burst(e.clientX,e.clientY);
+ const w=$('welcome');setTimeout(()=>{w.classList.add('leaving');
+  setTimeout(()=>{w.classList.add('hidden');w.classList.remove('leaving');
+   if(S.onboarded){enterApp()}else{step=0;$('setup').classList.remove('hidden');showStep()}
+  },reduced?0:520)},reduced?0:340);
+});
+function enterApp(){
+ cancelAnimationFrame(treeRAF);
+ $('welcome').classList.add('hidden');$('setup').classList.add('hidden');
+ $('app').classList.remove('hidden');$('tabbar').classList.remove('hidden');
+ $('name').value=S.name||'';$('payday').value=S.payday;
+ $('openCash').value=S.opening.Cash||0;$('openGCash').value=S.opening.GCash||0;$('openBPI').value=S.opening.BPI||0;
+ render();
+}
+(async()=>{await idb.open();const raw=await idb.get('state');if(raw)try{S={...S,...JSON.parse(raw)}}catch(e){}
+ if(S.onboarded)enterApp();else showWelcome();
+ if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js')})();

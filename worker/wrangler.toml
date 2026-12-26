@@ -1,7 +1,13 @@
-name="kasya-sync"
-main="src/index.js"
-compatibility_date="2026-12-26"
+name = "kasya-ai"
+main = "src/index.js"
+compatibility_date = "2026-12-26"
+
+# KASYA AI: Cloudflare Workers AI (free tier). No API key in the app.
+[ai]
+binding = "AI"
+
+# Optional Pro sync:
 # [[kv_namespaces]]
-# binding="KASYA_KV"
-# id="PASTE_KV_ID"
+# binding = "KASYA_KV"
+# id = "PASTE_KV_ID"
 # Secret: wrangler secret put OWNER_API_KEY
