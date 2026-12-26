@@ -1,0 +1,39 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>KASYA — Just write it. KASYA sorts it.</title><meta name="theme-color" content="#124d34"><link rel="manifest" href="manifest.webmanifest"><link rel="icon" href="icons/icon-192.png"><style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui;background:#f5f0dc;color:#17301f}main{max-width:480px;margin:auto;padding:16px 16px 96px}
+h1{font-size:34px;margin:8px 0 0}.sub{opacity:.75}.card{background:#fff;border-radius:20px;padding:18px;margin:14px 0;box-shadow:0 4px 20px #0001}
+.big{font-size:42px;font-weight:900;color:#124d34}button{background:#124d34;color:#fff;border:0;border-radius:16px;padding:16px 20px;font-size:18px;font-weight:800;width:100%;margin:6px 0;cursor:pointer}
+button.alt{background:#e7dfc4;color:#17301f}textarea,input,select{width:100%;padding:16px;border:2px solid #ddd;border-radius:14px;font-size:18px;margin:6px 0}
+.row{display:flex;justify-content:space-between;gap:10px;padding:10px 0;border-bottom:1px solid #eee}.pill{background:#dff2e4;padding:4px 10px;border-radius:99px;font-weight:700}
+nav{position:fixed;bottom:0;left:0;right:0;background:#fff;display:flex;justify-content:center;gap:4px;padding:10px;border-top:1px solid #ddd}
+nav button{width:auto;padding:12px 16px;font-size:15px}.hidden{display:none}.bar{height:18px;background:#124d34;border-radius:9px;margin:4px 0}
+</style></head><body><main>
+<h1>💚 KASYA</h1><div class="sub">Just write it. KASYA sorts it.<br>Isulat lang. Si KASYA na bahala.</div>
+<section id="tab-home">
+<div class="card"><div>Available today / Puwede gastusin ngayon</div><div class="big" id="avail">₱0</div><div id="availInfo"></div></div>
+<div class="card"><h2>✍️ Money note</h2><textarea id="note" rows="3" placeholder="Lunch 150, gas 500, nagpautang ko kang Mark 1000"></textarea>
+<button id="parseBtn">Ayusin ni KASYA →</button><div id="review"></div><button id="saveBtn" class="hidden">✓ Save</button></div>
+<div class="card"><h2>👛 Wallets</h2><div id="wallets"></div></div>
+</section>
+<section id="tab-money" class="hidden">
+<div class="card"><h2>🧾 Bills</h2><div id="bills"></div><input id="billName" placeholder="Internet"><input id="billAmt" type="number" placeholder="1699"><button id="addBill">+ Add bill</button></div>
+<div class="card"><h2>🎯 Goals / Ipon</h2><div id="goals"></div><input id="goalName" placeholder="Emergency fund"><input id="goalAmt" type="number" placeholder="10000"><button id="addGoal">+ Add goal</button></div>
+<div class="card"><h2>🤝 Utang</h2><div id="debts"></div></div>
+<div class="card"><h2>📋 Records</h2><div id="records"></div></div>
+</section>
+<section id="tab-insights" class="hidden"><div class="card"><h2>📊 Insights</h2><div id="insights"></div></div></section>
+<section id="tab-settings" class="hidden">
+<div class="card"><h2>⚙️ Setup</h2><label>Pangalan<input id="name" placeholder="Angel"></label>
+<label>Payday (araw)<input id="payday" type="number" value="15"></label>
+<label>Cash ₱<input id="openCash" type="number" value="0"></label>
+<label>GCash ₱<input id="openGCash" type="number" value="0"></label>
+<label>BPI ₱<input id="openBPI" type="number" value="0"></label>
+<button id="saveSetup">Save setup</button><button id="demoBtn" class="alt">▶ Demo mode</button>
+<button id="installBtn" class="alt">📲 Install app</button></div>
+<div class="card"><h2>⭐ KASYA Pro ₱49/month</h2><p>Sync sa ibang phone, backup, reports. <b>Manual GCash muna:</b> mag-message sa Page para sa GCash number, i-send ang resibo, i-activate namin. Walang auto-charge.</p>
+<button id="proBtn">Gusto ko mag-Pro</button><div id="proMsg"></div></div>
+<div class="card"><button id="exportBtn" class="alt">⬇ Export CSV</button><button id="clearBtn" class="alt">🗑 Burahin lahat ng data</button>
+<p>Local-first: data mo nasa phone mo. Walang account kailangan.</p></div>
+</section>
+</main>
+<nav><button data-tab="home">🏠 Home</button><button data-tab="money">💰 Money</button><button data-tab="insights">📊 Insights</button><button data-tab="settings">⚙️ Settings</button></nav>
+<script src="logic.js"></script><script src="app.js"></script></body></html>

@@ -1,0 +1,7 @@
+name="kasya-sync"
+main="src/index.js"
+compatibility_date="2026-12-26"
+# [[kv_namespaces]]
+# binding="KASYA_KV"
+# id="PASTE_KV_ID"
+# Secret: wrangler secret put OWNER_API_KEY
