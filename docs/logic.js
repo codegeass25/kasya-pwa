@@ -145,4 +145,22 @@ function activateTrial(code,now=Date.now(),days=TRIAL_DAYS,source='local',expire
   expiresAt:expiresAt&&expiresAt>now?expiresAt:now+days*864e5,source};
 }
 
-if(typeof module!=='undefined')module.exports={parseNote,splitNote,balances,availableToday,parseAmount,TRIAL_DAYS,PRO_DAYS,normalizeTrialCode,trialCodeHash,isBootstrapTrialCode,isBootstrapProCode,trialStatus,activateTrial};
+/* ===== Guided tour (Bisaya, note-only) =====
+   Coach-mark steps shown after onboarding. The user only writes a note;
+   KASYA AI sorts Cash In/Out, category and wallet. */
+const TOUR_STEPS=[
+ {target:'note',tab:'home',icon:'✍️',title:'Isulat ra dinhi, Pare',
+  body:'Mao ra ni imong trabaho: isulat ang nahitabo sama sa chat. Bisaya, Tagalog o English — walay comma kinahanglan. Pananglitan: “nakadawat kog sweldo 20000 GCash nipalit kog bugas 500”.'},
+ {target:'parseBtn',tab:'home',icon:'🤖',title:'Pindota, si AI na bahala',
+  body:'Si KASYA AI mo-sort tanan: Cash In ba o Cash Out, unsa nga category, ug asa nga wallet (Cash, GCash, BPI). Dili naka magpili og category.'},
+ {target:'reviewWrap',tab:'home',icon:'👀',title:'I-check, dayon I-save',
+  body:'Tan-awa ang gi-sort ni AI — ingon ani ang sample. Kung sakto, pindota ang “I-save”. Human ana, updated na imong kwarta.'},
+ {target:'heroCard',tab:'home',icon:'🌿',title:'Available today',
+  body:'Kini ang luwas nimo gastuhon karong adlawa hangtod sa sunod payday. Automatic ni ma-update kada note nimo.'},
+ {target:'walletsCard',tab:'home',icon:'👛',title:'Imong wallets',
+  body:'Dinhi makita ang nahabilin sa Cash, GCash ug BPI. Si AI na mo-deduct o mo-dugang base sa imong note.'},
+ {target:'trialCard',tab:'settings',icon:'⭐',title:'Trial ug Pro',
+  body:'7 ka adlaw libre ang trial. Human ana, KASYA Pro ₱49/month ra via GCash QR dinhi sa Settings — message lang sa Page para sa imong code. Human na, Pare! Isulat na ang una mong note. 🌿'}
+];
+
+if(typeof module!=='undefined')module.exports={parseNote,splitNote,balances,availableToday,parseAmount,TRIAL_DAYS,PRO_DAYS,normalizeTrialCode,trialCodeHash,isBootstrapTrialCode,isBootstrapProCode,trialStatus,activateTrial,TOUR_STEPS};

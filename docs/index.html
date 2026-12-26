@@ -132,6 +132,22 @@ section{animation:rise .45s cubic-bezier(.22,1,.36,1) both}
 .probox{border-top:1px solid var(--line);margin-top:16px;padding-top:6px;text-align:center}
 .probox h3{margin:10px 0 4px;font-size:20px;font-weight:900}
 .msgbtn{display:block;text-align:center;text-decoration:none;width:100%;min-height:54px;line-height:54px;border-radius:20px;background:var(--mint);color:var(--pine);font-size:16px;font-weight:800;margin-top:10px}
+
+/* ---------- GUIDED TOUR ---------- */
+#tour{position:fixed;inset:0;z-index:70}
+#tourSpot{position:fixed;border-radius:24px;border:3px solid var(--gold);box-shadow:0 0 0 9999px rgba(2,20,14,.72),0 0 0 6px rgba(245,166,35,.25);transition:all .38s cubic-bezier(.22,1,.36,1);pointer-events:none}
+#tourCard{position:fixed;left:16px;right:16px;max-width:488px;margin:auto;background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:28px;padding:22px;box-shadow:0 24px 60px rgba(0,0,0,.45);transition:top .38s cubic-bezier(.22,1,.36,1);animation:rise .4s cubic-bezier(.22,1,.36,1) both}
+#tourCard h2{font-size:23px;font-weight:900;letter-spacing:-.02em;margin:0 0 8px}
+#tourCard p{color:var(--muted);font-size:16.5px;line-height:1.55;margin:0}
+#tourMeta{display:flex;justify-content:space-between;align-items:center;margin-bottom:12px}
+#tourCount{font-weight:850;color:var(--pine);font-size:14px}
+#tourDots{display:flex;gap:7px}
+#tourDots i{width:9px;height:9px;border-radius:50%;background:var(--pine);opacity:.22;transition:.3s}
+#tourDots i.on{opacity:1;transform:scale(1.25)}
+.tourbtns{display:flex;gap:10px;margin-top:18px}
+.tourbtns .cta{flex:1}
+.tourbtns .ghost{flex:0 0 auto;width:auto;margin-top:0;padding:0 20px}
+#tourSkip{position:absolute;top:12px;right:12px;border:0;background:var(--mint);color:var(--pine);border-radius:99px;padding:9px 16px;font-weight:800;font-size:14px;min-height:40px}
 </style></head><body>
 
 <div id="trialGate" class="hidden" role="dialog" aria-modal="true" aria-labelledby="trialTitle">
@@ -182,18 +198,18 @@ section{animation:rise .45s cubic-bezier(.22,1,.36,1) both}
 </header>
 
 <section id="tab-home">
-  <div class="hero"><img id="heroImg" src="assets/sunrise.webp" alt="Ang Kahoy — KASYA money tree"><div class="shade"></div>
+  <div class="hero" id="heroCard"><img id="heroImg" src="assets/sunrise.webp" alt="Ang Kahoy — KASYA money tree"><div class="shade"></div>
     <div class="cap"><div class="big" id="avail">₱0</div><div style="font-size:17px;font-weight:650">Available today</div><div class="info" id="availInfo"></div></div></div>
-  <div class="card">
+  <div class="card" id="noteCard">
     <h2><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>Money note</h2>
     <p class="hint">Isulat lang sama sa chat — walay comma kinahanglan. Si KASYA na mo-sort.</p>
     <textarea id="note" rows="3" placeholder="nakadawat kog sweldo 20000 GCash nipalit kog bugas 500 ug nagpautang ko kang Pare 1000"></textarea>
     <div class="examples"><button data-ex="nakadawat kog sweldo 20000 GCash nipalit kog bugas 500 ug nagpautang ko kang Pare 1000">Walay comma nga example</button><button data-ex="Lunch 150">Lunch 150</button><button data-ex="Sweldo 20000 GCash">Sweldo 20000 GCash</button></div>
     <button class="cta" id="parseBtn" style="margin-top:14px">Ayusin ni KASYA AI →</button>
-    <div id="review"></div>
-    <button class="cta hidden" id="saveBtn" style="margin-top:12px">✓ I-save</button>
+    <div id="reviewWrap"><div id="review"></div>
+    <button class="cta hidden" id="saveBtn" style="margin-top:12px">✓ I-save</button></div>
   </div>
-  <div class="card"><h2><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round"><path d="M3 7a2 2 0 0 1 2-2h13a1 1 0 0 1 1 1v2M3 7v10a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-8a1 1 0 0 0-1-1H5a2 2 0 0 1-2-2Z"/><circle cx="16.5" cy="14" r="1.4" fill="currentColor"/></svg>Wallets</h2><div class="wallets" id="wallets"></div></div>
+  <div class="card" id="walletsCard"><h2><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round"><path d="M3 7a2 2 0 0 1 2-2h13a1 1 0 0 1 1 1v2M3 7v10a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-8a1 1 0 0 0-1-1H5a2 2 0 0 1-2-2Z"/><circle cx="16.5" cy="14" r="1.4" fill="currentColor"/></svg>Wallets</h2><div class="wallets" id="wallets"></div></div>
 </section>
 
 <section id="tab-money" class="hidden">
@@ -213,7 +229,7 @@ section{animation:rise .45s cubic-bezier(.22,1,.36,1) both}
       <button id="themeDark">🌙 Dark</button><button id="themeLight">☀️ Light</button>
     </div>
     <p class="hint" style="margin:12px 0 0">Dark ang default. Pilia ang Light kung gusto nimo hayag.</p></div>
-  <div class="card"><h2>🌿 Trial</h2>
+  <div class="card" id="trialCard"><h2>🌿 Trial</h2>
     <p class="hint" id="trialStatus">—</p>
     <div class="inline" style="margin-top:0"><input id="trialCode2" placeholder="Bag-ong trial code" autocapitalize="characters" spellcheck="false"><button class="addbtn" id="trialBtn2" aria-label="Redeem trial code" style="font-size:16px;width:auto;padding:0 20px">Redeem</button></div></div>
   <div class="card"><h2>Setup</h2>
@@ -223,10 +239,11 @@ section{animation:rise .45s cubic-bezier(.22,1,.36,1) both}
     <div class="field"><label>GCash ₱</label><input id="openGCash" type="number" value="0"></div>
     <div class="field"><label>BPI ₱</label><input id="openBPI" type="number" value="0"></div>
     <button class="cta" id="saveSetup">I-save ang setup</button>
+    <button class="ghost" id="tourBtn">🧭 Balika ang guided tour</button>
     <button class="ghost" id="replayBtn">↺ Balika ang onboarding (ang Kahoy)</button>
     <button class="ghost" id="demoBtn">▶ Demo mode</button>
     <button class="ghost" id="installBtn">Install app sa home screen</button></div>
-  <div class="card pro"><h2><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linejoin="round"><path d="m12 3 2.7 5.6 6.1.8-4.5 4.2 1.1 6-5.4-3-5.4 3 1.1-6L3.2 9.4l6.1-.8Z"/></svg>KASYA Pro ₱49/month</h2>
+  <div class="card pro" id="proCard"><h2><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linejoin="round"><path d="m12 3 2.7 5.6 6.1.8-4.5 4.2 1.1 6-5.4-3-5.4 3 1.1-6L3.2 9.4l6.1-.8Z"/></svg>KASYA Pro ₱49/month</h2>
     <p class="hint">Sync sa laing phone, backup, reports. Bayad ₱49 via GCash QR, send resibo sa Page, makadawat ka og Pro code (30 ka adlaw) — i-redeem sa Trial card sa ibabaw. Walay auto-charge.</p>
     <div class="qrslot"><img src="assets/gcash-qr.png" alt="GCash QR code" onerror="this.remove();this.parentElement.textContent='📷 GCash QR dinhi\n(i-upload pa sa tag-iya)'"></div>
     <p class="hint" style="text-align:center">GCash QR only — walay complete number i-show.</p>
@@ -243,5 +260,19 @@ section{animation:rise .45s cubic-bezier(.22,1,.36,1) both}
   <button data-tab="insights"><svg viewBox="0 0 24 24"><path d="M4 20V10m6 10V4m6 16v-8m4 8H2"/></svg>Insights</button>
   <button data-tab="settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v3m0 12.4v3M2.8 12h3m12.4 0h3M5.5 5.5l2.1 2.1m8.8 8.8 2.1 2.1m0-13-2.1 2.1M7.6 16.4l-2.1 2.1"/></svg>Settings</button>
 </nav>
+
+<div id="tour" class="hidden" role="dialog" aria-modal="true" aria-labelledby="tourTitle">
+  <div id="tourSpot"></div>
+  <div id="tourCard">
+    <button id="tourSkip">Laktawi ✕</button>
+    <div id="tourMeta"><span id="tourCount"></span><span id="tourDots"></span></div>
+    <h2 id="tourTitle"></h2>
+    <p id="tourBody" aria-live="polite"></p>
+    <div class="tourbtns">
+      <button class="ghost" id="tourBack">‹ Balik</button>
+      <button class="cta" id="tourNext">Sunod →</button>
+    </div>
+  </div>
+</div>
 <div id="toast" role="status" aria-live="polite"></div>
 <script src="logic.js"></script><script src="app.js"></script></body></html>

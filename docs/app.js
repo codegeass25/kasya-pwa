@@ -47,7 +47,8 @@ function render(){
  $('insights').innerHTML=`<div class="row"><span>Kita / Income</span><b>${peso(inc)}</b></div><div class="row"><span>Gastos / Spending</span><b>${peso(spend)}</b></div><div class="row"><span>Records</span><b>${S.entries.length}</b></div><p class="hint" style="margin:14px 0 0">${spend>inc&&inc?'Mas dako ang gastos kaysa kita karon. Hinay-hinay lang, Pare.':'Ayos ang dagan sa imong Kahoy, Pare!'}</p>`;
 }
 window.payBill=i=>{S.bills[i].paid=!S.bills[i].paid;save()};
-document.querySelectorAll('nav button').forEach(btn=>btn.onclick=()=>{buzz();document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active',b===btn));['home','money','insights','settings'].forEach(t=>$('tab-'+t).classList.toggle('hidden',t!==btn.dataset.tab));scrollTo({top:0,behavior:'smooth'})});
+function showTab(name){document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active',b.dataset.tab===name));['home','money','insights','settings'].forEach(t=>$('tab-'+t).classList.toggle('hidden',t!==name))}
+document.querySelectorAll('nav button').forEach(btn=>btn.onclick=()=>{buzz();showTab(btn.dataset.tab);scrollTo({top:0,behavior:'smooth'})});
 document.querySelectorAll('.examples button').forEach(b=>b.onclick=()=>{$('note').value=b.dataset.ex;$('parseBtn').click()});
 const AI_ENDPOINT=localStorage.getItem('kasya-ai-endpoint')||'https://kasya-ai.akashiangelroy.workers.dev';
 // AI is the brain: when online, KASYA AI always decides category + Cash In/Out.
@@ -85,7 +86,7 @@ $('saveBtn').onclick=()=>{S.entries.push(...pending);pending=[];$('note').value=
 $('addBill').onclick=()=>{if($('billAmt').value){S.bills.push({name:$('billName').value||'Bill',amount:+$('billAmt').value,paid:false});$('billName').value=$('billAmt').value='';save()}};
 $('addGoal').onclick=()=>{if($('goalAmt').value){S.goals.push({name:$('goalName').value||'Goal',amount:+$('goalAmt').value});$('goalName').value=$('goalAmt').value='';save()}};
 $('saveSetup').onclick=()=>{S.name=$('name').value;S.payday=+$('payday').value||15;S.opening={Cash:+$('openCash').value||0,GCash:+$('openGCash').value||0,BPI:+$('openBPI').value||0};save();toast('Na-save ang setup ✓')};
-function demo(){S={entries:[{id:1,title:'Lunch',kind:'expense',category:'Food',direction:'out',due:'',amount:150,wallet:'Cash',person:'',date:new Date().toISOString().slice(0,10)}],bills:[{name:'Internet',amount:1699,paid:false}],goals:[{name:'Emergency fund',amount:10000}],opening:{Cash:4549,GCash:1250,BPI:8000},payday:15,name:'Angel',onboarded:true};enterApp();save();toast('Demo mode: Angel')}
+function demo(){S={entries:[{id:1,title:'Lunch',kind:'expense',category:'Food',direction:'out',due:'',amount:150,wallet:'Cash',person:'',date:new Date().toISOString().slice(0,10)}],bills:[{name:'Internet',amount:1699,paid:false}],goals:[{name:'Emergency fund',amount:10000}],opening:{Cash:4549,GCash:1250,BPI:8000},payday:15,name:'Angel',onboarded:true};enterApp(true);save();toast('Demo mode: Angel')}
 $('demoBtn').onclick=demo;$('setupDemo').onclick=demo;
 $('replayBtn').onclick=()=>{showWelcome()};
 $('proBtn').onclick=()=>$('proMsg').textContent='Scan ang GCash QR, bayad ₱49, message sa Page “KASYA PRO” + resibo — makadawat ka og Pro code.';
@@ -96,6 +97,76 @@ let deferred;addEventListener('beforeinstallprompt',e=>{e.preventDefault();
 $('installBtn').onclick=()=>{
  if(!trialStatus(trialState).active){showTrialGate(true);toast('Mag-Pro una para ma-install');return}
  deferred?deferred.prompt():toast('Browser menu → Add to Home Screen')};
+
+
+/* ===== Guided tour: coach marks after onboarding (Bisaya, note-only) =====
+   User only writes a note; AI sorts Cash In/Out + category + wallet.
+   Skip anytime; replay from Settings. Shown once (kasya-tour-done). */
+let tourIdx=-1,tourSample=false,tourPrevNote='';
+function tourDone(){try{return !!localStorage.getItem('kasya-tour-done')}catch(e){return false}}
+function markTourDone(){try{localStorage.setItem('kasya-tour-done','1')}catch(e){}}
+function startTour(){
+ if($('app').classList.contains('hidden'))return;
+ tourPrevNote=$('note').value;
+ if(!tourPrevNote)$('note').value='nakadawat kog sweldo 20000 GCash nipalit kog bugas 500';
+ $('tour').classList.remove('hidden');
+ tourStep(0);
+}
+function endTour(finished){
+ markTourDone();tourIdx=-1;
+ $('tour').classList.add('hidden');
+ if(tourSample){tourSample=false;pending=[];$('review').innerHTML='';$('saveBtn').classList.add('hidden')}
+ $('note').value=tourPrevNote;
+ showTab('home');scrollTo({top:0,behavior:'smooth'});
+ if(finished){toast('Andam na, Pare! Isulat ang una mong note 🌿');setTimeout(()=>$('note').focus({preventScroll:true}),450)}
+}
+function tourSampleReview(){
+ if(pending.length||$('review').innerHTML)return;
+ tourSample=true;
+ $('review').innerHTML='<p class="hint" style="margin:12px 0 0">🤖 Sample — gi-organize ni KASYA AI</p>'
+  +'<div class="row"><span>Sweldo <span class="pill">Cash In · Income · GCash</span></span><b>₱20,000</b></div>'
+  +'<div class="row"><span>Bugas <span class="pill">Cash Out · Food · Cash</span></span><b>₱500</b></div>';
+ $('saveBtn').classList.remove('hidden');
+}
+function placeTour(){
+ if(tourIdx<0)return;
+ const step=TOUR_STEPS[tourIdx],el=$(step.target);if(!el)return;
+ const r=el.getBoundingClientRect(),pad=8;
+ const spot=$('tourSpot');
+ spot.style.left=(r.left-pad)+'px';spot.style.top=(r.top-pad)+'px';
+ spot.style.width=(r.width+pad*2)+'px';spot.style.height=(r.height+pad*2)+'px';
+ const card=$('tourCard'),ch=card.offsetHeight,vh=innerHeight;
+ let top=r.bottom+pad+14;
+ if(top+ch>vh-14)top=Math.max(14,r.top-pad-14-ch);
+ card.style.top=top+'px';
+}
+function tourStep(i){
+ tourIdx=Math.max(0,Math.min(TOUR_STEPS.length-1,i));
+ const step=TOUR_STEPS[tourIdx];
+ showTab(step.tab);
+ if(step.target==='reviewWrap')tourSampleReview();
+ $('tourCount').textContent='Lakang '+(tourIdx+1)+' / '+TOUR_STEPS.length;
+ $('tourDots').innerHTML=TOUR_STEPS.map((_,n)=>'<i class="'+(n===tourIdx?'on':'')+'"></i>').join('');
+ $('tourTitle').textContent=step.icon+' '+step.title;
+ $('tourBody').textContent=step.body;
+ $('tourBack').style.visibility=tourIdx===0?'hidden':'visible';
+ $('tourNext').textContent=tourIdx===TOUR_STEPS.length-1?'Human — sugod na! 🌿':'Sunod →';
+ const el=$(step.target);
+ if(el)el.scrollIntoView({block:'center',behavior:reduced?'auto':'smooth'});
+ setTimeout(placeTour,reduced?30:380);
+}
+$('tourNext').onclick=()=>{buzz();tourIdx>=TOUR_STEPS.length-1?endTour(true):tourStep(tourIdx+1)};
+$('tourBack').onclick=()=>{buzz();tourStep(tourIdx-1)};
+$('tourSkip').onclick=()=>{buzz();endTour(false);toast('Gi-laktawan ang tour — naa ra sa Settings kung gusto balikon')};
+$('tour').addEventListener('click',e=>{if(e.target.id==='tour')placeTour()});
+addEventListener('resize',placeTour);
+addEventListener('keydown',e=>{
+ if(tourIdx<0)return;
+ if(e.key==='Escape')endTour(false);
+ if(e.key==='ArrowRight')$('tourNext').click();
+ if(e.key==='ArrowLeft'&&tourIdx>0)tourStep(tourIdx-1);
+});
+$('tourBtn').onclick=()=>{buzz();startTour()};
 
 /* ===== Breeze: drifting leaves, coin glows, fireflies (port of iOS Breeze) ===== */
 let breezeRAF;
@@ -227,7 +298,7 @@ $('setupNext').onclick=()=>{buzz();collect();
  if(step<3){step++;showStep();return}
  S.name=draft.name;S.payday=draft.payday;
  S.opening={Cash:+draft.Cash||0,GCash:+draft.GCash||0,BPI:+draft.BPI||0};
- S.onboarded=true;enterApp();save();
+ S.onboarded=true;enterApp(true);save();
  toast('Welcome to KASYA 🌱')};
 $('setupBack').onclick=()=>{collect();if(step>0){step--;showStep(true)}};
 function showWelcome(){
@@ -241,13 +312,14 @@ $('welcome').addEventListener('click',e=>{
    if(S.onboarded){enterApp()}else{step=0;$('setup').classList.remove('hidden');showStep()}
   },reduced?0:520)},reduced?0:340);
 });
-function enterApp(){
+function enterApp(fromOnboarding){
  cancelAnimationFrame(treeRAF);
  $('welcome').classList.add('hidden');$('setup').classList.add('hidden');
  $('app').classList.remove('hidden');$('tabbar').classList.remove('hidden');
  $('name').value=S.name||'';$('payday').value=S.payday;
  $('openCash').value=S.opening.Cash||0;$('openGCash').value=S.opening.GCash||0;$('openBPI').value=S.opening.BPI||0;
  render();
+ if(!tourDone())setTimeout(startTour,fromOnboarding?650:900);
 }
 
 /* ===== Trial gate: 7 days, code from the Page bot =====
