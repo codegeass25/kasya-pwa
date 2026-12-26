@@ -33,7 +33,7 @@ function render(){
 window.payBill=i=>{S.bills[i].paid=!S.bills[i].paid;save()};
 document.querySelectorAll('nav button').forEach(btn=>btn.onclick=()=>{buzz();document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active',b===btn));['home','money','insights','settings'].forEach(t=>$('tab-'+t).classList.toggle('hidden',t!==btn.dataset.tab));scrollTo({top:0,behavior:'smooth'})});
 document.querySelectorAll('.examples button').forEach(b=>b.onclick=()=>{$('note').value=b.dataset.ex;$('parseBtn').click()});
-const AI_ENDPOINT=localStorage.getItem('kasya-ai-endpoint')||'';
+const AI_ENDPOINT=localStorage.getItem('kasya-ai-endpoint')||'https://kasya-ai.akashiangelroy.workers.dev';
 async function organizeNote(note){
  if(AI_ENDPOINT){try{
   const ctl=new AbortController();setTimeout(()=>ctl.abort(),7000);
