@@ -1,4 +1,5 @@
-// KASYA parser: Tagalog/Bisaya/English money notes
+// EMERGENCY OFFLINE fallback parser ONLY. When online, KASYA AI (Worker)
+// decides kind/category/Cash In-Out — never these hardcoded rules.
 const WALLETS=['GCash','Cash','BPI','Maya','Bank'];
 function parseAmount(s){
  const src=String(s||'');
@@ -90,8 +91,8 @@ function balances(entries,opening={Cash:0,GCash:0,BPI:0}){
  const b={...opening};
  for(const e of entries){
   if(!(e.wallet in b))b[e.wallet]=0;
-  if(['income','borrow','collect'].includes(e.kind))b[e.wallet]+=e.amount;
-  else if(['expense','lend','repay','bill','save'].includes(e.kind))b[e.wallet]-=e.amount;
+  if(e.direction==='in')b[e.wallet]+=e.amount;
+  else if(e.direction==='out')b[e.wallet]-=e.amount;
  }
  return b;
 }

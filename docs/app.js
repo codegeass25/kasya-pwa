@@ -26,34 +26,50 @@ function render(){
  const debts=S.entries.filter(e=>['lend','borrow'].includes(e.kind));
  $('debts').innerHTML=debts.map(e=>`<div class="row"><span>${e.kind==='lend'?'Pinautang':'Inutang'}${e.person?' kang '+e.person:''}</span><b>${peso(e.amount)}</b></div>`).join('')||empty('Walang utang.<br>Maayo kaayo, Pare!');
  $('records').innerHTML=[...S.entries].reverse().slice(0,30).map(e=>`<div class="row"><span>${e.title} <span class="pill">${e.direction==='in'?'Cash In':'Cash Out'} · ${e.category||e.kind}</span></span><b>${peso(e.amount)}</b></div>`).join('')||empty('Wala pa’y records.<br>Isulat ang una mong money note.');
- const spend=S.entries.filter(e=>e.kind==='expense').reduce((s,e)=>s+e.amount,0);
- const inc=S.entries.filter(e=>e.kind==='income').reduce((s,e)=>s+e.amount,0);
+ const spend=S.entries.filter(e=>e.direction==='out'&&e.kind!=='save').reduce((s,e)=>s+e.amount,0);
+ const inc=S.entries.filter(e=>e.direction==='in').reduce((s,e)=>s+e.amount,0);
  $('insights').innerHTML=`<div class="row"><span>Kita / Income</span><b>${peso(inc)}</b></div><div class="row"><span>Gastos / Spending</span><b>${peso(spend)}</b></div><div class="row"><span>Records</span><b>${S.entries.length}</b></div><p class="hint" style="margin:14px 0 0">${spend>inc&&inc?'Mas dako ang gastos kaysa kita karon. Hinay-hinay lang, Pare.':'Ayos ang dagan sa imong Kahoy, Pare!'}</p>`;
 }
 window.payBill=i=>{S.bills[i].paid=!S.bills[i].paid;save()};
 document.querySelectorAll('nav button').forEach(btn=>btn.onclick=()=>{buzz();document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active',b===btn));['home','money','insights','settings'].forEach(t=>$('tab-'+t).classList.toggle('hidden',t!==btn.dataset.tab));scrollTo({top:0,behavior:'smooth'})});
 document.querySelectorAll('.examples button').forEach(b=>b.onclick=()=>{$('note').value=b.dataset.ex;$('parseBtn').click()});
 const AI_ENDPOINT=localStorage.getItem('kasya-ai-endpoint')||'https://kasya-ai.akashiangelroy.workers.dev';
-async function organizeNote(note){
- if(AI_ENDPOINT){try{
-  const ctl=new AbortController();setTimeout(()=>ctl.abort(),7000);
-  const r=await fetch(AI_ENDPOINT.replace(/\/$/,'')+'/api/organize',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({note}),signal:ctl.signal});
-  const d=await r.json();
-  if(d.entries&&d.entries.length)return{entries:d.entries.map(e=>({...e,id:Date.now()+Math.random(),date:new Date().toISOString().slice(0,10)})),ai:true};
- }catch(e){}}
- return{entries:parseNote(note),ai:false};
+// AI is the brain: when online, KASYA AI always decides category + Cash In/Out.
+// The hardcoded parser in logic.js is an EMERGENCY OFFLINE fallback only,
+// used when there is no connection or the AI is unreachable after retries.
+async function organizeNote(note,onStatus){
+ if(navigator.onLine){
+  for(let attempt=1;attempt<=3;attempt++){
+   try{
+    if(onStatus)onStatus(attempt===1?'KASYA AI nag-organize…':'KASYA AI nag-organize… (try '+attempt+'/3)');
+    const ctl=new AbortController();const t=setTimeout(()=>ctl.abort(),20000);
+    const r=await fetch(AI_ENDPOINT.replace(/\/$/,'')+'/api/organize',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({note}),signal:ctl.signal});
+    clearTimeout(t);
+    const d=await r.json();
+    if(d.source==='kasya-ai'&&d.entries&&d.entries.length)
+     return{entries:d.entries.map(e=>({...e,id:Date.now()+Math.random(),date:new Date().toISOString().slice(0,10)})),ai:true};
+   }catch(e){/* retry */}
+   if(attempt<3)await new Promise(r=>setTimeout(r,800*attempt));
+  }
+ }
+ return{entries:parseNote(note),ai:false,offline:!navigator.onLine};
 }
-$('parseBtn').onclick=async()=>{$('parseBtn').textContent='KASYA AI nag-organize…';
- const res=await organizeNote($('note').value);pending=res.entries;
- $('parseBtn').textContent='Ayusin ni KASYA AI →';
- if(pending.length)toast(res.ai?'KASYA AI ✓':'Offline parser (walay AI endpoint)');
- $('review').innerHTML=pending.length?pending.map(e=>`<div class="row"><span>${e.title} <span class="pill">${e.direction==='in'?'Cash In':'Cash Out'} · ${e.category||'Other'} · ${e.wallet}${e.person?' · '+e.person:''}${e.due?' · due '+e.due:''}</span></span><b>${peso(e.amount)}</b></div>`).join(''):'<p class="hint" style="margin-top:12px">Wala masabti. Sulayi: “Lunch 150”</p>';
+$('parseBtn').onclick=async()=>{
+ const note=$('note').value.trim();if(!note)return;
+ $('parseBtn').disabled=true;
+ const res=await organizeNote(note,m=>$('parseBtn').textContent=m);
+ pending=res.entries;
+ $('parseBtn').disabled=false;$('parseBtn').textContent='Ayusin ni KASYA AI →';
+ if(pending.length)toast(res.ai?'KASYA AI ✓':(res.offline?'Offline mode — emergency parser':'AI unreachable — emergency parser'));
+ const src=res.ai?'<p class="hint" style="margin:12px 0 0">🤖 Gi-organize ni KASYA AI</p>'
+  :'<p class="hint" style="margin:12px 0 0">⚠️ '+(res.offline?'Offline ka':'Dili maabot ang AI')+' — emergency parser lang ni, i-check ang Cash In/Out</p>';
+ $('review').innerHTML=pending.length?src+pending.map(e=>`<div class="row"><span>${e.title} <span class="pill">${e.direction==='in'?'Cash In':'Cash Out'} · ${e.category||'Other'} · ${e.wallet}${e.person?' · '+e.person:''}${e.due?' · due '+e.due:''}</span></span><b>${peso(e.amount)}</b></div>`).join(''):'<p class="hint" style="margin-top:12px">Wala masabti. Sulayi: “Lunch 150”</p>';
  $('saveBtn').classList.toggle('hidden',!pending.length)};
 $('saveBtn').onclick=()=>{S.entries.push(...pending);pending=[];$('note').value='';$('review').innerHTML='';$('saveBtn').classList.add('hidden');save();toast('Na-save! Mitubo ang Kahoy 🌿')};
 $('addBill').onclick=()=>{if($('billAmt').value){S.bills.push({name:$('billName').value||'Bill',amount:+$('billAmt').value,paid:false});$('billName').value=$('billAmt').value='';save()}};
 $('addGoal').onclick=()=>{if($('goalAmt').value){S.goals.push({name:$('goalName').value||'Goal',amount:+$('goalAmt').value});$('goalName').value=$('goalAmt').value='';save()}};
 $('saveSetup').onclick=()=>{S.name=$('name').value;S.payday=+$('payday').value||15;S.opening={Cash:+$('openCash').value||0,GCash:+$('openGCash').value||0,BPI:+$('openBPI').value||0};save();toast('Na-save ang setup ✓')};
-function demo(){S={entries:parseNote('Lunch 150'),bills:[{name:'Internet',amount:1699,paid:false}],goals:[{name:'Emergency fund',amount:10000}],opening:{Cash:4549,GCash:1250,BPI:8000},payday:15,name:'Angel',onboarded:true};enterApp();save();toast('Demo mode: Angel')}
+function demo(){S={entries:[{id:1,title:'Lunch',kind:'expense',category:'Food',direction:'out',due:'',amount:150,wallet:'Cash',person:'',date:new Date().toISOString().slice(0,10)}],bills:[{name:'Internet',amount:1699,paid:false}],goals:[{name:'Emergency fund',amount:10000}],opening:{Cash:4549,GCash:1250,BPI:8000},payday:15,name:'Angel',onboarded:true};enterApp();save();toast('Demo mode: Angel')}
 $('demoBtn').onclick=demo;$('setupDemo').onclick=demo;
 $('replayBtn').onclick=()=>{showWelcome()};
 $('proBtn').onclick=()=>$('proMsg').textContent='Salamat! Mag-message sa What If Pinoy Stories Page: “KASYA Pro” para sa GCash instructions.';
